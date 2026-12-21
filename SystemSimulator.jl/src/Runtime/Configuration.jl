@@ -8,26 +8,44 @@ to a GUI and receives parameter updates.
 
 - `host` — bind address string, e.g. `"0.0.0.0"` for all interfaces or `"127.0.0.1"` for loopback only
 - `in_port` — server port that receives tunable parameter vectors from the GUI; `0` disables the listener
-- `out_port` — server port that streams all runtime signals (inputs, outputs, params, timestamp) to the GUI each control cycle; `0` disables streaming
+- `out_port` — server port that streams all runtime signals (inputs, outputs, params, timestamp) to the GUI; `0` disables streaming
+- `publish_period_ms` — minimum interval in simulation milliseconds, rounded up to whole cycles. Zero publishes every cycle.
+- `batch_size` — eligible samples per v2 frame. One selects latest-value mode.
+- `queue_capacity` — sample slots in the v2 batch ring.
+- `command_capacity` — shared v2 FIFO size for commands and parameter patches.
+- `metadata` — map from signal name to a named tuple of unit, group, min, max and average options.
 """
 struct MonitorConfig
     host::String
     in_port::Int64
     out_port::Int64
+    publish_period_ms::Int64
+    batch_size::Int
+    queue_capacity::Int
+    command_capacity::Int
+    metadata::Dict{String,NamedTuple}
 
-    function MonitorConfig(host::AbstractString, in_port::Integer, out_port::Integer)
+    function MonitorConfig(host::AbstractString, in_port::Integer, out_port::Integer;
+                           publish_period_ms::Integer=0,
+                           batch_size::Int=1, queue_capacity::Int=max(256,batch_size),
+                           command_capacity::Int=32, metadata=Dict{String,NamedTuple}())
+        1 <= batch_size <= queue_capacity <= 65536 || throw(ArgumentError("invalid queue size"))
+        1 <= command_capacity <= 1024 || throw(ArgumentError("invalid command capacity"))
+        publish_period_ms >= 0 || throw(ArgumentError("publish_period_ms must be >= 0"))
         in_port >= 0 || throw(ArgumentError("in_port must be >= 0"))
         out_port >= 0 || throw(ArgumentError("out_port must be >= 0"))
         in_port > 0 || out_port > 0 || throw(ArgumentError("At least one port must be > 0"))
-        return new(String(host), Int(in_port), Int(out_port))
+        return new(String(host), Int(in_port), Int(out_port), Int(publish_period_ms),
+                   batch_size, queue_capacity, command_capacity, metadata)
     end
 end
 
-MonitorConfig(; host::AbstractString="0.0.0.0", in_port::Integer=0, out_port::Integer=0) =
-    MonitorConfig(host, in_port, out_port)
+MonitorConfig(; host::AbstractString="0.0.0.0", in_port::Integer=0, out_port::Integer=0,
+              kwargs...) =
+    MonitorConfig(host, in_port, out_port; kwargs...)
 
 """
-    IOConfig{IO<:AbstractIO}
+IOConfig{IO<:AbstractIO}
 
 Configuration for one IO endpoint.
 

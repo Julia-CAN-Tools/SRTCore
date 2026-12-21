@@ -12,4 +12,6 @@ include("support/MockIO.jl")
     include("configuration_tests.jl")
     include("runtime_tests.jl")
     include("lifecycle_tests.jl")
+    include("monitor_tests.jl")
+    include("v2_tests.jl")
 end

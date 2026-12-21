@@ -6,7 +6,8 @@ const PLOTLY_JS = Bonito.Asset(
 
 mutable struct PlotlyPanelState
     definition::PlotDef
-    cursor::Base.RefValue{UInt64}
+    cursors::Vector{UInt64}
+    generation::Int
     updates::Observable{Any}
 end
 
@@ -69,19 +70,30 @@ function build_plotly_panel(session::Session, definition::PlotDef)
     updates = Observable{Any}(nothing)
 
     Bonito.onload(session, element, js"""function (element) {
+        // Bonito can deserialize numeric vectors as typed arrays. Plotly
+        // requires initial, reset and appended arrays to have identical types.
+        const samples = rows => Array.from(rows, row => Array.from(row));
+        element._srtApply = (payload) => {
+            if (payload.clear) {
+                const empty = element.data.map(() => []);
+                window.Plotly.restyle(element, {x: empty, y: empty});
+            }
+            if (payload.indices.length) window.Plotly.extendTraces(
+                element, {x: samples(payload.x), y: samples(payload.y)},
+                payload.indices, payload.maxpoints
+            );
+        };
         element._srtPlotlyQueue = [];
         const initialize = () => {
             if (!window.Plotly) {
                 window.setTimeout(initialize, 10);
                 return;
             }
-            window.Plotly.newPlot(element, $(traces), $(layout), $(config)).then(() => {
+            const initial = $(traces).map(trace => ({...trace, x: [], y: []}));
+            window.Plotly.newPlot(element, initial, $(layout), $(config)).then(() => {
                 element._srtPlotlyReady = true;
                 for (const payload of element._srtPlotlyQueue) {
-                    window.Plotly.extendTraces(
-                        element, {x: payload.x, y: payload.y},
-                        payload.indices, payload.maxpoints
-                    );
+                    element._srtApply(payload);
                 }
                 element._srtPlotlyQueue = [];
             });
@@ -98,40 +110,39 @@ function build_plotly_panel(session::Session, definition::PlotDef)
             element._srtPlotlyQueue.push(payload);
             return;
         }
-        window.Plotly.extendTraces(
-            element, {x: payload.x, y: payload.y},
-            payload.indices, payload.maxpoints
-        );
+        element._srtApply(payload);
     }""")
 
-    return element, PlotlyPanelState(definition, Ref(UInt64(0)), updates)
+    return element, PlotlyPanelState(definition, zeros(UInt64,length(traces)), 0, updates)
 end
 
 function update_plotly_panel!(
     panel::PlotlyPanelState,
-    client::TcpClient;
+    client::Union{TcpClient,ExperimentCoordinator};
     maxpoints::Int=1000,
 )
     definition = panel.definition
-    signal_names = String[definition.x_signal]
-    append!(signal_names, trace.signal for trace in definition.traces)
-
-    batches = Vector{Vector{Float64}}(undef, length(signal_names))
-    cursors = Vector{UInt64}(undef, length(signal_names))
-    for index in eachindex(signal_names)
-        batches[index], cursors[index] =
-            get_history_since(client, signal_names[index], panel.cursor[])
+    generation = client isa TcpClient ? 0 : client.generation
+    clear = panel.generation != generation
+    clear && fill!(panel.cursors,0)
+    panel.generation = generation
+    xs, ys, indices = Vector{Float64}[], Vector{Float64}[], Int[]
+    for (i,trace) in enumerate(definition.traces)
+        c = client isa TcpClient ? client : client.clients[trace.endpoint]
+        # Pair x and y atomically on this trace's own simulation clock.
+        @lock c.lock begin
+            x, nx = get_history_since(c,definition.x_signal,panel.cursors[i])
+            y, ny = get_history_since(c,trace.signal,panel.cursors[i])
+            n = min(length(x),length(y))
+            n == 0 && continue
+            push!(xs,x[end-n+1:end])
+            push!(ys,y[end-n+1:end])
+            push!(indices,i-1)
+            panel.cursors[i] = min(nx,ny)
+        end
     end
-    any(isempty, batches) && return false
-
-    sample_count = minimum(length, batches)
-    x_values = batches[1][end-sample_count+1:end]
-    panel.updates[] = Dict{String,Any}(
-        "x" => [x_values for _ in definition.traces],
-        "y" => [batch[end-sample_count+1:end] for batch in batches[2:end]],
-        "indices" => collect(0:length(definition.traces)-1),
-        "maxpoints" => maxpoints,
-    )
-    panel.cursor[] = minimum(cursors)
+    isempty(indices) && !clear && return false
+    panel.updates[] = Dict{String,Any}("x"=>xs,"y"=>ys,"indices"=>indices,
+                                       "maxpoints"=>maxpoints,"clear"=>clear)
     return true
 end

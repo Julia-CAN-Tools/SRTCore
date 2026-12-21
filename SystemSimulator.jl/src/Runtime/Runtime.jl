@@ -77,8 +77,6 @@ mutable struct SystemRuntime{S, IO<:AbstractIO, RAW, MON}
     _monitor_param_pairs::Vector{IndexPair}
     _monitor_time_idx::Int
 
-    _monitor_param_apply_pairs::Vector{IndexPair}
-    _last_param_seq::UInt64
 end
 
 function _global_names(io_name::Symbol, local_names::Vector{String})
@@ -161,7 +159,15 @@ function SystemRuntime(
         nothing
     else
         mc = config.monitor
-        TcpMonitor(mc.host, mc.in_port, mc.out_port, monitor_parameter_names(system), logger_keys)
+        names = monitor_parameter_names(system)
+        try
+            stride = max(1, cld(mc.publish_period_ms, config.dt_ms))
+            TcpMonitor(mc.host, mc.in_port, mc.out_port, names, logger_keys;
+                       stride, period_ms=config.dt_ms, params, options=mc)
+        catch
+            close(logger.filehandle)
+            rethrow()
+        end
     end
     MON = typeof(monitor)
 
@@ -170,15 +176,12 @@ function SystemRuntime(
         monitor_output_pairs = IndexPair[]
         monitor_param_pairs = IndexPair[]
         monitor_time_idx = 0
-        monitor_param_apply_pairs = IndexPair[]
     else
         monitor_schema = SignalSchema(monitor.out_names)
-        monitor_param_schema = SignalSchema(monitor.param_names)
         monitor_input_pairs = compute_index_pairs(inputs.schema, monitor_schema, signal_names(inputs))
         monitor_output_pairs = compute_index_pairs(outputs.schema, monitor_schema, signal_names(outputs))
         monitor_param_pairs = compute_index_pairs(params.schema, monitor_schema, signal_names(params))
         monitor_time_idx = signal_slot(monitor_schema, "Time")
-        monitor_param_apply_pairs = compute_index_pairs(monitor_param_schema, params.schema, monitor.param_names)
     end
 
     runtime = SystemRuntime{S,IO,RAW,MON}(
@@ -206,12 +209,16 @@ function SystemRuntime(
         monitor_output_pairs,
         monitor_param_pairs,
         monitor_time_idx,
-        monitor_param_apply_pairs,
-        UInt64(0),
     )
 
-    bind!(system, runtime)
-    parameters_updated!(system, runtime.params)
+    try
+        bind!(system, runtime)
+        parameters_updated!(system, runtime.params)
+    catch
+        isnothing(monitor) || close_monitor!(monitor)
+        close(logger.filehandle)
+        rethrow()
+    end
     return runtime
 end
 

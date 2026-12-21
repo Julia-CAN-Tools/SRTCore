@@ -7,14 +7,18 @@ using OrderedCollections: OrderedDict
 using PrecompileTools
 
 include("../../../IO/TCP/SRTMonitorProtocol.jl")
+include("../../../IO/TCP/V2Protocol.jl")
+include("v2_client.jl")
 include("tcp_client.jl")
 include("config.jl")
+include("coordinator.jl")
 include("components.jl")
 include("plotly.jl")
 include("app_builder.jl")
 
-export TcpClient, connect_stream!, connect_params!, send_params!,
+export TcpClient, connect_stream!, connect_params!, send_params!, send_command!, stream_info,
        get_history, get_history_since, get_latest, close!
+export EndpointConfig, ExperimentConfig, ExperimentCoordinator, coordinate!, connection_health
 export AppConfig, ParamDef, PlotDef, TraceDef
 export build_app, serve_app,
        build_sidebar, dashboard_layout, fetch_histories!,

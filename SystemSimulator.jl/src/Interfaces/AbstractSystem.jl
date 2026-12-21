@@ -18,3 +18,9 @@ end
 function control_step!(system::AbstractSystem, inputs, outputs, params, dt)
     error("control_step! not implemented for system type: $(typeof(system))")
 end
+
+"""Check a finite monitor candidate using only writable slots and immutable bindings.
+The control task calls this once for a queued
+candidate. Keep it bounded and allocation-free. Do not mutate the system.
+"""
+valid_monitor_parameters(::AbstractSystem, candidate) = true

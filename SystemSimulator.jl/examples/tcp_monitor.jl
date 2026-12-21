@@ -1,48 +1,12 @@
 """
-Example: SystemSimulator with TcpMonitor for GUI communication.
+Synthetic TCP monitor demo. From SystemSimulator.jl run
+    julia --threads=4 --project=. examples/tcp_monitor.jl
+Then run the client in a second terminal within 60 seconds
+    python3 examples/tcp_monitor.py
 
-TcpMonitor is integrated into the runtime like the Logger — it automatically
-streams ALL runtime data (inputs, outputs, params, timestamp) each control
-cycle, and applies parameter updates received from the GUI.
-
-  - Port 9000 (input):  GUI sends tunable params (Kp, setpoint)
-  - Port 9001 (output): Simulator streams every signal for plotting
-
-## Running
-
-    cd SystemSimulator.jl
-    julia --threads=auto --project=. examples/tcp_monitor.jl
-
-## Connecting from Python
-
-    import socket, struct
-
-    # --- Receive all signals for plotting ---
-    s = socket.create_connection(("localhost", 9001))
-    n = struct.unpack('<I', s.recv(4))[0]
-    names = []
-    for _ in range(n):
-        slen = struct.unpack('<H', s.recv(2))[0]
-        names.append(s.recv(slen).decode())
-    print("Signals:", names)
-
-    while True:
-        data = s.recv(n * 8)
-        if len(data) < n * 8:
-            break
-        values = struct.unpack(f'<{n}d', data)
-        print(dict(zip(names, values)))
-
-    # --- Send param updates ---
-    s2 = socket.create_connection(("localhost", 9000))
-    n2 = struct.unpack('<I', s2.recv(4))[0]
-    param_names = []
-    for _ in range(n2):
-        slen = struct.unpack('<H', s2.recv(2))[0]
-        param_names.append(s2.recv(slen).decode())
-    print("Params:", param_names)
-    # param_names are sorted alphabetically: ["Kp", "setpoint"]
-    s2.sendall(struct.pack('<2d', 1.5, 1200.0))  # Kp=1.5, setpoint=1200
+Two 100 ms samples travel in each full batch on 9001. Port 9000 accepts
+acknowledged patches to Kp and setpoint. The listener binds all interfaces.
+Use only on an isolated trusted network.
 """
 
 
@@ -100,7 +64,7 @@ cfg = SS.SystemConfig(
     100,   # 100 ms control period
     [SS.IOConfig(:virtual, VirtualIO(), 16, SS.IO_MODE_READONLY)],
     joinpath(@__DIR__, "tcp_log.csv"),
-    SS.MonitorConfig("0.0.0.0", 9000, 9001),   # param_port, stream_port
+    SS.MonitorConfig("0.0.0.0", 9000, 9001; batch_size=2),   # param_port, stream_port
 )
 
 # ---------------------------------------------------------------------------

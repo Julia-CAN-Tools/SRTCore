@@ -131,14 +131,14 @@ and lifecycle command behavior.
 function build_sidebar(
     title::String,
     params::Vector{ParamDef},
-    client::TcpClient;
+    client::Union{TcpClient,ExperimentCoordinator};
     include_reset::Bool=false,
     extra_params::Dict{String,Float64}=Dict{String,Float64}(),
     param_builder::Union{Function,Nothing}=nothing,
     sidebar_width::String="280px",
 )
     sidebar_children = Any[DOM.h3(title)]
-    widget_map = OrderedDict{String,Observable}()
+    widget_map = OrderedDict{Union{String,Tuple{Symbol,String}},Observable}()
     groups = OrderedDict{String,Vector{ParamDef}}()
 
     for param in params
@@ -152,7 +152,8 @@ function build_sidebar(
             element, observable =
                 param.kind == :dropdown ? make_dropdown(param) : make_slider(param)
             push!(sidebar_children, element)
-            widget_map[param.key] = observable
+            key = client isa TcpClient ? param.key : (param.endpoint,param.key)
+            widget_map[key] = observable
         end
     end
 
@@ -161,51 +162,72 @@ function build_sidebar(
         make_start_stop_buttons(; include_reset=include_reset)
     push!(sidebar_children, DOM.hr(), button_area, status_element)
 
-    start_count = Observable(0)
-    stop_count = Observable(0)
-    reset_count = Observable(0)
-    previous_reset = Ref(0)
+    send_error = Observable("")
+    push!(sidebar_children, DOM.div(send_error; role="alert"))
 
-    function sync_params!()
-        ensure_connected!(client)
+    function sync_params!(command=nothing, changed=nothing)
+        if client isa ExperimentCoordinator
+            isnothing(command) && return # Stage edits until Start or Reset.
+            patches = Dict{Symbol,Dict{String,Float64}}()
+            duration = client.config.duration
+            for ((endpoint,key),obs) in widget_map
+                if key == "duration"
+                    duration = Float64(obs[])
+                else
+                    get!(patches,endpoint,Dict{String,Float64}())[key] = Float64(obs[])
+                end
+            end
+            @async begin
+                ok = coordinate!(client,command; patches,duration)
+                send_error[] = ok ? "" : "Transition failed. Verify all endpoint states."
+            end
+            return
+        end
+        client.param_port == 0 && return
+        session = _request_connection!(client, true)
         widget_values =
             Dict{String,Float64}(key => Float64(value[]) for (key, value) in widget_map)
         values = param_builder === nothing ? widget_values : param_builder(widget_values)
         merge!(values, extra_params)
-        values["start_cmd"] = Float64(start_count[])
-        values["stop_cmd"] = Float64(stop_count[])
-        if include_reset
-            current_reset = reset_count[]
-            values["reset"] = current_reset > previous_reset[] ? 1.0 : 0.0
-            previous_reset[] = current_reset
+        @async begin
+            ok = if !isnothing(command)
+                send_command!(client, command; session)
+            elseif changed == "mode"
+                send_command!(client, :mode, values["mode"]; session)
+            else
+                for key in _COMMAND_FIELDS
+                    delete!(values,key)
+                end
+                if !isnothing(changed) && isnothing(param_builder)
+                    values = Dict(changed => values[changed])
+                end
+                isempty(values) || send_params!(client,values; session)
+            end
+            send_error[] = ok ? "" : "Update rejected or unconfirmed. Check simulator state."
         end
-        send_params!(client, values)
         return nothing
     end
 
     on(start_button.value) do clicked
         clicked || return
-        start_count[] += 1
-        sync_params!()
+        sync_params!(:start)
         start_button.value[] = false
     end
     on(stop_button.value) do clicked
         clicked || return
-        stop_count[] += 1
-        sync_params!()
+        sync_params!(:stop)
         stop_button.value[] = false
     end
     if reset_button !== nothing
         on(reset_button.value) do clicked
             clicked || return
-            reset_count[] += 1
-            sync_params!()
+            sync_params!(:reset)
             reset_button.value[] = false
         end
     end
-    for observable in values(widget_map)
+    for (key,observable) in widget_map
         on(observable) do _
-            sync_params!()
+            sync_params!(nothing,key)
         end
     end
     sync_params!()
@@ -301,3 +323,18 @@ end
 """Wrap an application-owned dashboard body in the shared SRT page layout."""
 dashboard_layout(sidebar, body) =
     DOM.div(GLOBAL_CSS, DOM.div(sidebar, body; class="srt-main"))
+
+function update_status_obs!(co::ExperimentCoordinator, label, css)
+    details = map(co.endpoints) do e
+        c = co.clients[e.name]
+        health = connection_health(c; stale_after=co.config.stale_after)
+        state = !health.connected ? "offline" : !health.fresh ? "stale" :
+                get_latest(c,"faulted") == 1 ? "fault" :
+                !_matches(c,e.ready_when) ? "waiting" :
+                string(round(something(get_latest(c,"elapsed"),0.0); digits=2)," s")
+        "$(e.name) $state"
+    end
+    label[] = join([string(co.status); details], " · ")
+    css[] = "srt-status srt-status-" * (co.status == :Running ? "running" :
+            co.status in (:Faulted,:Unconfirmed,:Finished) ? "finished" : "idle")
+end

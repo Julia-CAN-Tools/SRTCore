@@ -5,8 +5,8 @@ Connects to a Julia SystemSimulator runtime over two TCP ports:
   - stream port: receives all simulator data (inputs, outputs, params)
   - param port: sends tunable parameter updates
 
-Wire protocol is raw binary Float64 frames with a handshake header.
-This is a direct Julia port of the original simulator client used by the web UI.
+Both sockets use SRT2 session headers. Telemetry arrives in batches and
+control requests receive acknowledgements keyed by session and request ID.
 """
 
 """Fixed-capacity signal history with monotonically increasing sample sequence."""
@@ -46,10 +46,17 @@ function Base.push!(history::HistoryBuffer, value::Float64)
     return history
 end
 
+struct PendingConnection
+    sock::Sockets.TCPSocket
+    task::Task
+end
+
 mutable struct TcpClient
     host::String
     stream_port::Int
     param_port::Int
+    telemetry::Union{V2Connection,Nothing}
+    control::Union{V2Connection,Nothing}
 
     signal_names::Vector{String}
     param_names::Vector{String}
@@ -59,150 +66,168 @@ mutable struct TcpClient
     maxlen::Int
     lock::ReentrantLock
     running::Bool
+    received_ns::UInt64
 
     stream_sock::Union{Sockets.TCPSocket, Nothing}
     param_sock::Union{Sockets.TCPSocket, Nothing}
+    pending::Dict{Bool,PendingConnection}
+    send_lock::ReentrantLock
+    param_task::Union{Task,Nothing}
     reader_task::Union{Task, Nothing}
 end
 
 function TcpClient(; host="localhost", stream_port=9101, param_port=9100, maxlen=3000)
     return TcpClient(
-        host, stream_port, param_port,
+        host, stream_port, param_port, nothing, nothing,
         String[], String[],
         Dict{String,HistoryBuffer}(), maxlen,
-        ReentrantLock(), false,
-        nothing, nothing, nothing,
+        ReentrantLock(), false, 0,
+        nothing, nothing, Dict{Bool,PendingConnection}(), ReentrantLock(), nothing, nothing,
     )
 end
 
-"""Connect to the stream port, read handshake, start reader task. (Deprecated: use ensure_connected!)"""
 function connect_stream!(client::TcpClient)
-    ensure_connected!(client)
+    _connect_side!(client, false)
     return nothing
 end
 
-"""Connect to the param port and read handshake. (Deprecated: use ensure_connected!)"""
 function connect_params!(client::TcpClient)
-    ensure_connected!(client)
+    _connect_side!(client, true)
     return nothing
 end
 
-"""Ensure both stream and param connections are active, reconnecting if needed."""
-function ensure_connected!(client::TcpClient)
-    # Fast path: check without lock
-    if client.stream_sock !== nothing && isopen(client.stream_sock) && client.running &&
-       client.param_sock !== nothing && isopen(client.param_sock)
-        return true
+# Reserve a socket synchronously, before scheduling network work. A queued
+# submission or connector can therefore never silently follow a reconnect.
+function _request_connection!(client, parameters)
+    port = parameters ? client.param_port : client.stream_port
+    port == 0 && return nothing
+    @lock client.lock begin
+        current = parameters ? client.param_sock : client.stream_sock
+        current !== nothing && isopen(current) && return current
+        haskey(client.pending, parameters) && return client.pending[parameters].sock
+        sock = Sockets.TCPSocket()
+        task = @async _handshake!(client, parameters, port, sock)
+        client.pending[parameters] = PendingConnection(sock, task)
+        return sock
     end
+end
 
-    lock(client.lock) do
-        # 1. Check/reconnect Stream
-        if client.stream_sock === nothing || !isopen(client.stream_sock) || !client.running
-            client.running = false
-            if client.stream_sock !== nothing
-                try close(client.stream_sock); catch; end
-                client.stream_sock = nothing
-            end
-            try
-                sock = Sockets.connect(client.host, client.stream_port)
-                names = _read_handshake(sock)
-                client.stream_sock = sock
-                client.signal_names = names
-                for name in names
-                    if !haskey(client.history, name)
-                        client.history[name] = HistoryBuffer(client.maxlen)
-                    end
-                end
-                client.running = true
-                client.reader_task = @async _reader_loop!(client)
-                @info "Stream connected" signals=length(names)
-            catch e
-                # Avoid spamming logs, just quiet warning
-                @debug "Stream connection attempt failed" exception=e
-            end
-        end
+function _connect_side!(client, parameters)
+    sock = _request_connection!(client, parameters)
+    isnothing(sock) && return false
+    pending = @lock client.lock get(client.pending, parameters, nothing)
+    if pending !== nothing && pending.sock === sock
+        wait(pending.task)
+    end
+    return @lock client.lock (parameters ? client.param_sock : client.stream_sock) === sock
+end
 
-        # 2. Check/reconnect Params
-        if client.param_sock === nothing || !isopen(client.param_sock)
-            if client.param_sock !== nothing
-                try close(client.param_sock); catch; end
-                client.param_sock = nothing
-            end
-            try
-                sock = Sockets.connect(client.host, client.param_port)
-                names = _read_handshake(sock)
+function _handshake!(client, parameters, port, sock)
+    installed = false
+    try
+        Sockets.connect(sock, client.host, port)
+        v = _v2_handshake(sock,parameters)
+        names = v.names
+        @lock client.lock begin
+            haskey(client.pending, parameters) && client.pending[parameters].sock === sock || return false
+            if parameters
+                client.control = v
+                client.param_names = String[f["name"] for f in v.metadata["signals"] if f["writable"]]
                 client.param_sock = sock
-                client.param_names = names
-                @info "Params connected" params=length(names)
-            catch e
-                @debug "Params connection attempt failed" exception=e
+                client.param_task = @async _watch_params!(client, sock, v)
+            else
+                if isnothing(client.telemetry) || v.schema != client.telemetry.schema
+                    client.history = Dict(name => HistoryBuffer(client.maxlen) for name in names)
+                end
+                client.telemetry = v
+                client.received_ns = 0
+                client.signal_names = copy(names)
+                client.stream_sock = sock
+                client.running = true
+                client.reader_task = @async _reader_loop!(client, sock, v)
+            end
+            installed = true
+        end
+    catch err
+        @debug "Monitor connection failed" port exception=err
+    finally
+        @lock client.lock begin
+            if haskey(client.pending, parameters) && client.pending[parameters].sock === sock
+                delete!(client.pending, parameters)
             end
         end
+        installed || close(sock)
     end
-
-    return client.stream_sock !== nothing && client.param_sock !== nothing
+    return installed
 end
 
-"""Background task: read Float64 frames, append to history."""
-function _reader_loop!(client::TcpClient)
-    n = length(client.signal_names)
-    frame_size = n * sizeof(Float64)
-    buf = Vector{UInt8}(undef, frame_size)
-    while client.running
-        try
-            nread = 0
-            while nread < frame_size
-                chunk = read(client.stream_sock, frame_size - nread)
-                isempty(chunk) && error("Socket closed")
-                copyto!(buf, nread + 1, chunk, 1, length(chunk))
-                nread += length(chunk)
-            end
-            values = reinterpret(Float64, buf)
-            lock(client.lock) do
-                for (i, name) in enumerate(client.signal_names)
-                    h = client.history[name]
-                    push!(h, ltoh(values[i]))
+"""A missing parameter endpoint must not prevent telemetry updates."""
+function ensure_connected!(client::TcpClient)
+    _request_connection!(client, true)
+    return _connect_side!(client, false)
+end
+
+function _watch_params!(client, sock, v)
+    try
+        _watch_replies!(sock,v)
+    catch err
+        @debug "Parameter connection ended" exception=err
+    finally
+        close(v.replies)
+        @lock client.lock begin
+            client.param_sock === sock && (client.param_sock = nothing)
+        end
+        close(sock)
+    end
+end
+
+function _reader_loop!(client::TcpClient, sock, v::V2Connection)
+    names = v.names
+    n = length(names)
+    frame = Vector{Float64}(undef, n * v.batch)
+    try
+        while true
+            step, time, count = _read_batch!(sock,v,frame)
+            @lock client.lock begin
+                client.stream_sock === sock || return
+                if !isnothing(v.expected) && step > v.expected
+                    v.gaps += 1
+                end
+                client.received_ns = time_ns()
+                v.last_time = time + (count-1)*v.stride*(v.metadata["period_ms"]/1000)
+                v.expected = step + UInt64(count*v.stride)
+                for row in 0:count-1, (i,name) in enumerate(names)
+                    push!(client.history[name], ltoh(frame[row*n+i]))
                 end
             end
-        catch e
-            if client.running
-                @warn "Stream connection lost" exception=(e, catch_backtrace())
-            end
-            client.running = false
-            lock(client.lock) do
-                try close(client.stream_sock); catch; end
+        end
+    catch err
+        @debug "Stream connection ended" exception=err
+    finally
+        @lock client.lock begin
+            if client.stream_sock === sock
+                client.running = false
                 client.stream_sock = nothing
             end
-            break
         end
+        close(sock)
     end
-    return nothing
 end
 
-"""Send parameter values in declared order. Returns true on success."""
-function send_params!(client::TcpClient, param_dict::Dict{String,Float64})
-    # Ensure connection is established
-    ensure_connected!(client)
+"""Send one acknowledged parameter patch in the selected session."""
+function send_params!(client::TcpClient, params::Dict{String,Float64};
+                      session=_request_connection!(client, true))
+    return _submit!(client,params,session,0)
+end
 
-    client.param_sock === nothing && return false
-    isempty(client.param_names) && return false
-    values = [get(param_dict, name, 0.0) for name in client.param_names]
-    le_values = htol.(values)
-    payload = reinterpret(UInt8, le_values)
-
-    lock(client.lock) do
-        try
-            if client.param_sock !== nothing && isopen(client.param_sock)
-                write(client.param_sock, payload)
-                flush(client.param_sock)
-                return true
-            end
-        catch e
-            @warn "Param send failed" exception=(e, catch_backtrace())
-            try close(client.param_sock); catch; end
-            client.param_sock = nothing
+function _submit!(client,params,session,op)
+    lock(client.send_lock) do
+        isnothing(session) && return false
+        pending = @lock client.lock get(client.pending, true, nothing)
+        if pending !== nothing && pending.sock === session
+            wait(pending.task)
         end
-        return false
+        return _send_v2!(client,session,params,op)
     end
 end
 
@@ -227,7 +252,7 @@ function get_history_since(client::TcpClient, name::String, cursor::UInt64)
         history === nothing && return Float64[], cursor
 
         retained_start = history.total - UInt64(history.count)
-        effective_cursor = max(cursor, retained_start)
+        effective_cursor = cursor > history.total ? retained_start : max(cursor, retained_start)
         new_count = Int(history.total - effective_cursor)
         new_count == 0 && return Float64[], history.total
 
@@ -251,16 +276,30 @@ end
 
 """Close all connections and stop the reader task."""
 function close!(client::TcpClient)
-    client.running = false
-    lock(client.lock) do
-        for s in (client.stream_sock, client.param_sock)
-            s !== nothing && try; close(s); catch; end
-        end
-        client.stream_sock = nothing
-        client.param_sock = nothing
+    sockets, tasks = @lock client.lock begin
+        pending = collect(values(client.pending))
+        sockets = (client.stream_sock, client.param_sock, (p.sock for p in pending)...)
+        empty!(client.pending)
+        client.running = false
+        client.stream_sock = client.param_sock = nothing
+        sockets, (client.reader_task, client.param_task, (p.task for p in pending)...)
     end
-    if client.reader_task !== nothing
-        try; wait(client.reader_task); catch; end
+    for sock in sockets
+        isnothing(sock) || _interrupt_socket!(sock)
+    end
+    for task in tasks
+        isnothing(task) || wait(task)
     end
     return nothing
+end
+
+"""Local monotonic receive age, independent of the simulator clock."""
+function connection_health(client::TcpClient; stale_after=1.0)
+    @lock client.lock begin
+        connected = !isnothing(client.param_sock) && isopen(client.param_sock) &&
+                    !isnothing(client.stream_sock) && isopen(client.stream_sock) &&
+                    client.control.schema == client.telemetry.schema
+        age = client.received_ns == 0 ? Inf : (time_ns() - client.received_ns) / 1e9
+        return (; connected, age, fresh=connected && age <= stale_after)
+    end
 end

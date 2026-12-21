@@ -98,12 +98,14 @@ function system_loop(runtime::SystemRuntime)
                 runtime.params,
                 runtime.dt_seconds,
             )
+            _finish_request!(runtime, 0x01)
             split_outputs!(runtime.outputs, runtime.io_states)
             push_logger_snapshot!(runtime)
             publish_monitor_snapshot!(runtime)
             runtime.timestamp += runtime.dt_seconds
             runtime.step_count[] += 1
         catch err
+            _finish_request!(runtime, 0x06)
             @error "System loop error" exception = (err, catch_backtrace())
         end
 
@@ -168,12 +170,14 @@ function start!(runtime::SystemRuntime)
     if runtime.monitor !== nothing
         mon = runtime.monitor
         if mon.in_server !== nothing
-            Threads.@spawn _monitor_accept_loop!(mon, :in)
+            push!(mon.tasks, Threads.@spawn _monitor_accept_loop!(mon, :in))
             runtime.monitor_reader_task = Threads.@spawn monitor_reader_loop(mon, runtime.stop_signal)
+            push!(mon.tasks, runtime.monitor_reader_task)
         end
         if mon.out_server !== nothing
-            Threads.@spawn _monitor_accept_loop!(mon, :out)
+            push!(mon.tasks, Threads.@spawn _monitor_accept_loop!(mon, :out))
             runtime.monitor_writer_task = Threads.@spawn monitor_writer_loop(mon, runtime.stop_signal)
+            push!(mon.tasks, runtime.monitor_writer_task)
         end
     end
     return nothing
@@ -196,7 +200,6 @@ function stop!(runtime::SystemRuntime)
 
     if runtime.monitor !== nothing
         close_monitor!(runtime.monitor)
-        notify(runtime.monitor.monitorflag)
     end
 
     sleep(0.1)

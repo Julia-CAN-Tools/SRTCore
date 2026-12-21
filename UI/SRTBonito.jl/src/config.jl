@@ -1,5 +1,23 @@
+"""Endpoints start in declaration order and stop in reverse order."""
+Base.@kwdef struct EndpointConfig
+    name::Symbol
+    host::String = "127.0.0.1"
+    param_port::Int
+    stream_port::Int
+    ready_when::Dict{String,Float64} = Dict{String,Float64}()
+    stopped_when::Dict{String,Float64} = Dict{String,Float64}()
+end
+
+Base.@kwdef struct ExperimentConfig
+    duration::Float64 = 300.0
+    synchronized::Bool = true
+    timeout::Float64 = 3.0
+    stale_after::Float64 = 1.0
+end
+
 """One trace (line) on a plot."""
 Base.@kwdef struct TraceDef
+    endpoint::Symbol = :default
     signal::String                                    # e.g. "can_state.Theta1"
     label::String                                     # e.g. "theta1"
     color::Union{Symbol, Nothing} = nothing           # CSS color name, auto if nothing
@@ -20,6 +38,7 @@ end
 
 """One tunable parameter in the sidebar."""
 Base.@kwdef struct ParamDef
+    endpoint::Symbol = :default
     key::String                                       # param name sent to Julia runtime
     label::String                                     # display label
     min::Float64 = 0.0
@@ -35,10 +54,12 @@ end
 Base.@kwdef struct AppConfig
     title::String
     port::Int
-    stream_port::Int
-    param_port::Int
-    params::Vector{ParamDef}
-    plots::Vector{PlotDef}                            # exactly 4 for 2×2 grid
+    stream_port::Int = 0
+    param_port::Int = 0
+    params::Vector{ParamDef} = ParamDef[]
+    plots::Vector{PlotDef} = PlotDef[]
+    endpoints::Vector{EndpointConfig} = EndpointConfig[]
+    experiment::ExperimentConfig = ExperimentConfig()
     include_reset::Bool = false
     interval_ms::Int = 200
     plot_max_points::Int = 1000
@@ -46,3 +67,11 @@ Base.@kwdef struct AppConfig
     extra_params::Dict{String,Float64} = Dict{String,Float64}()
     param_builder::Union{Function, Nothing} = nothing # optional callable(widget_values) → param_dict
 end
+
+# Preserve the positional constructors from before endpoint routing.
+TraceDef(signal,label,color,linestyle,mode) = TraceDef(:default,signal,label,color,linestyle,mode)
+ParamDef(key,label,lo,hi,step,value,kind,options,group) =
+    ParamDef(:default,key,label,lo,hi,step,value,kind,options,group)
+AppConfig(title,port,stream,param,params,plots,reset,interval,points,width,extra,builder) =
+    AppConfig(title,port,stream,param,params,plots,EndpointConfig[],ExperimentConfig(),
+              reset,interval,points,width,extra,builder)

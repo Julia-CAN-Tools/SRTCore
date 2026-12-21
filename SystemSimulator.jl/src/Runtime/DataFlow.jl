@@ -42,37 +42,47 @@ function publish_monitor_snapshot!(runtime::SystemRuntime)
     mon = runtime.monitor
     mon === nothing && return nothing
 
-    seq = mon.snapshot_seq[]
-    mon.snapshot_seq[] = seq + UInt64(1)
-    fill!(mon.snapshot, 0.0)
-    copy_by_pairs!(mon.snapshot, runtime.inputs.values, runtime._monitor_input_pairs)
-    copy_by_pairs!(mon.snapshot, runtime.outputs.values, runtime._monitor_output_pairs)
-    copy_by_pairs!(mon.snapshot, runtime.params.values, runtime._monitor_param_pairs)
-    runtime._monitor_time_idx > 0 && (@inbounds mon.snapshot[runtime._monitor_time_idx] = runtime.timestamp)
-    mon.snapshot_seq[] = seq + UInt64(2)
-    notify(mon.monitorflag)
+    mon.out_server === nothing && return nothing
+    session = mon.session[]
+    if session == 0
+        mon.disconnected[] += 1
+        return nothing
+    end
+    v = mon.v2
+    eligible = session != mon.last_session || mon.countdown == 0
+    if !eligible
+        mon.countdown -= 1
+        mon.decimated[] += 1
+        isempty(v.averages) && return nothing
+    else
+        if mon.last_session != session
+            fill!(v.sums,0.0)
+            v.accumulated = 0
+        end
+        mon.last_session = session
+        mon.countdown = mon.stride - 1
+    end
+    frame = mon.frames[mon.producer]
+    fill!(frame, 0.0)
+    copy_by_pairs!(frame, runtime.inputs.values, runtime._monitor_input_pairs)
+    copy_by_pairs!(frame, runtime.outputs.values, runtime._monitor_output_pairs)
+    copy_by_pairs!(frame, runtime.params.values, runtime._monitor_param_pairs)
+    runtime._monitor_time_idx > 0 && (@inbounds frame[runtime._monitor_time_idx] = runtime.timestamp)
+    _publish_v2!(mon,v,frame,session,UInt64(runtime.step_count[]),runtime.timestamp,eligible)
     return nothing
 end
 
 function apply_monitor_params!(runtime::SystemRuntime)
     mon = runtime.monitor
     mon === nothing && return false
-
-    changed = false
-    lock(mon.param_lock)
+    _apply_request!(runtime,mon.v2) || return false
+    # A failed callback may already have mutated the model. Never retry it
+    # or run another control step with partially applied state.
     try
-        seq = mon.param_seq[]
-        seq == runtime._last_param_seq && return false
-
-        @inbounds for pair in runtime._monitor_param_apply_pairs
-            runtime.params.values[pair.dst] = mon.param_values[pair.src]
-        end
-        runtime._last_param_seq = seq
-        changed = true
         parameters_updated!(runtime.system, runtime.params)
-    finally
-        unlock(mon.param_lock)
+    catch
+        request_stop!(runtime.stop_signal)
+        rethrow()
     end
-
-    return changed
+    return true
 end

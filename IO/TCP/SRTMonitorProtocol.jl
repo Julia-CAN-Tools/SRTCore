@@ -1,30 +1,28 @@
 const _MAX_SIGNAL_COUNT = 10_000
 const _MAX_SIGNAL_NAME_LEN = 256
 
-function _send_header(sock::Sockets.TCPSocket, names::Vector{String})
-    write(sock, htol(UInt32(length(names))))
+function _validate_names(names)
+    length(names) <= _MAX_SIGNAL_COUNT || throw(ArgumentError("too many signals"))
+    allunique(names) || throw(ArgumentError("duplicate signal name"))
     for name in names
-        encoded = Vector{UInt8}(name)
-        write(sock, htol(UInt16(length(encoded))))
-        write(sock, encoded)
-    end
-    flush(sock)
-    return nothing
-end
-
-"""Read TcpMonitor handshake: UInt32 count + (UInt16 name_len + UTF-8 name) per signal."""
-function _read_handshake(sock::Sockets.TCPSocket)
-    raw = read(sock, 4)
-    n = ltoh(reinterpret(UInt32, raw)[1])
-    n > _MAX_SIGNAL_COUNT && error("Handshake signal count $n exceeds limit $_MAX_SIGNAL_COUNT")
-    names = String[]
-    sizehint!(names, n)
-    for _ in 1:n
-        slen_raw = read(sock, 2)
-        slen = ltoh(reinterpret(UInt16, slen_raw)[1])
-        slen > _MAX_SIGNAL_NAME_LEN && error("Signal name length $slen exceeds limit $_MAX_SIGNAL_NAME_LEN")
-        name = String(read(sock, Int(slen)))
-        push!(names, name)
+        isvalid(name) || throw(ArgumentError("invalid UTF-8 signal name"))
+        ncodeunits(name) <= _MAX_SIGNAL_NAME_LEN || throw(ArgumentError("signal name too long"))
     end
     return names
+end
+
+# Base.close drains queued libuv writes, which can wait forever for a stalled
+# peer. Use Julia's abortive close path only when retiring a monitor session.
+# As in Base.close, synchronize the handle and status with libuv callbacks.
+function _interrupt_socket!(sock::Sockets.TCPSocket)
+    Base.iolock_begin()
+    try
+        if sock.status != Base.StatusClosing && sock.status != Base.StatusClosed
+            ccall(:jl_forceclose_uv, Cvoid, (Ptr{Cvoid},), sock.handle)
+            sock.status = Base.StatusClosing
+        end
+    finally
+        Base.iolock_end()
+    end
+    close(sock)
 end

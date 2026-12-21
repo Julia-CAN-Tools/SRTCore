@@ -5,13 +5,20 @@ Build a dashboard from application-owned definitions using shared controls,
 TCP transport, and locally served Plotly.js panels.
 """
 function build_app(config::AppConfig)
-    client = TcpClient(;
-        stream_port=config.stream_port,
-        param_port=config.param_port,
-    )
+    client = if isempty(config.endpoints)
+        TcpClient(stream_port=config.stream_port, param_port=config.param_port)
+    else
+        isnothing(config.param_builder) && isempty(config.extra_params) ||
+            throw(ArgumentError("use endpoint-qualified ParamDef entries for coordinated runs"))
+        co = ExperimentCoordinator(config.endpoints,config.experiment)
+        for item in (config.params..., (t for p in config.plots for t in p.traces)...)
+            haskey(co.clients,item.endpoint) || throw(ArgumentError("unknown endpoint $(item.endpoint)"))
+        end
+        co
+    end
     ensure_connected!(client)
 
-    return App() do session::Session
+    app = App() do session::Session
         sidebar, status_observable, status_class = build_sidebar(
             config.title,
             config.params,
@@ -62,6 +69,22 @@ function build_app(config::AppConfig)
             dashboard_layout(sidebar, plot_grid),
         )
     end
+    if client isa ExperimentCoordinator
+        # Keep supervising an active experiment even after the last tab closes.
+        owner = WeakRef(app)
+        Base.errormonitor(@async begin
+            try
+                while !client.closed && (owner.value !== nothing || client.status in (:Running,:Unconfirmed))
+                    ensure_connected!(client)
+                    supervise!(client)
+                    sleep(0.05)
+                end
+            finally
+                close!(client)
+            end
+        end)
+    end
+    return app
 end
 
 """Build and serve a dashboard. The returned server blocks when passed to `wait`."""

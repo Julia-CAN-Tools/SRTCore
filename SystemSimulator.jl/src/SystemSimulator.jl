@@ -14,6 +14,8 @@ include("../../IO/File/SRTCSVLogger.jl")
 include("../../IO/CAN/SRTCanAdapter.jl")
 include("Runtime/Configuration.jl")
 include("../../IO/TCP/SRTMonitorProtocol.jl")
+include("../../IO/TCP/V2Protocol.jl")
+include("../../IO/TCP/V2Server.jl")
 include("../../IO/TCP/SRTMonitorServer.jl")
 include("Runtime/Runtime.jl")
 include("Runtime/DataFlow.jl")
@@ -56,6 +58,7 @@ export AbstractSystem,
        output_signal_names,
        bind_io!,
        TcpMonitor,
+       monitor_stats,
        parameter_names,
        monitor_parameter_names,
        initialize_parameters!,
@@ -63,6 +66,7 @@ export AbstractSystem,
        parameters_updated!,
        control_step!,
        SystemLifecycle,
+       ExperimentState, bind_experiment!, fault_lifecycle!,
        LifecycleSlots,
        bind_lifecycle,
        update_lifecycle!,

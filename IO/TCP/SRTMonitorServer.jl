@@ -1,24 +1,36 @@
 mutable struct TcpMonitor
+    v2::V2Server
     in_server::Union{Sockets.TCPServer,Nothing}
     in_client::Union{Sockets.TCPSocket,Nothing}
     in_lock::ReentrantLock
     param_names::Vector{String}
-    param_values::Vector{Float64}
-    param_lock::ReentrantLock
-    param_seq::Threads.Atomic{UInt64}
 
     out_server::Union{Sockets.TCPServer,Nothing}
     out_client::Union{Sockets.TCPSocket,Nothing}
     out_lock::ReentrantLock
     out_names::Vector{String}
-    snapshot::Vector{Float64}
-    snapshot_seq::Threads.Atomic{UInt64}
-    monitorflag::Base.Event
+    session::Threads.Atomic{Int}
+    next_session::Int
+    frames::NTuple{3,Vector{Float64}}
+    frame_sessions::Vector{Int}
+    producer::Int
+    middle::Threads.Atomic{Int}
+    consumer::Int
+    monitorflag::Base.AsyncCondition
+    wake_lock::ReentrantLock
 
-    _read_buf::Vector{UInt8}
-    _write_buf::Vector{Float64}
-    _write_bytes::Vector{UInt8}
+    stride::Int
+    countdown::Int
+    last_session::Int
+    published::Threads.Atomic{Int}
+    overwritten::Threads.Atomic{Int}
+    disconnected::Threads.Atomic{Int}
+    decimated::Threads.Atomic{Int}
+    sent::Threads.Atomic{Int}
 
+    tasks::Vector{Task}
+    pending_in::Union{Nothing,Sockets.TCPSocket}
+    pending_out::Union{Nothing,Sockets.TCPSocket}
     closed::Threads.Atomic{Bool}
 end
 
@@ -27,31 +39,47 @@ function TcpMonitor(
     in_port::Integer,
     out_port::Integer,
     param_names::Vector{String},
-    out_names::Vector{String},
+    out_names::Vector{String};
+    stride::Int=1,
+    period_ms::Int=1,
+    params::SignalBuffer=SignalBuffer(param_names),
+    options=(batch_size=1, queue_capacity=256, command_capacity=32, metadata=Dict()),
 )
+    stride > 0 && period_ms > 0 || throw(ArgumentError("invalid sampling interval"))
+    _validate_names(param_names)
+    all(in(out_names), param_names) || throw(ArgumentError("writable signal missing from schema"))
+    v2 = _v2_server(options,period_ms,stride,out_names,param_names,params)
     h = String(host)
-    in_srv = in_port > 0 ? Sockets.listen(Sockets.getaddrinfo(h), UInt16(in_port)) : nothing
-    out_srv = out_port > 0 ? Sockets.listen(Sockets.getaddrinfo(h), UInt16(out_port)) : nothing
+    in_srv = nothing
+    out_srv = try
+        if in_port > 0
+            in_srv = Sockets.listen(Sockets.getaddrinfo(h), UInt16(in_port))
+        end
+        out_port > 0 ? Sockets.listen(Sockets.getaddrinfo(h), UInt16(out_port)) : nothing
+    catch
+        isnothing(in_srv) || close(in_srv)
+        close(v2.reply_ready)
+        rethrow()
+    end
 
     n_out = length(out_names)
-    nbytes_in = length(param_names) * sizeof(Float64)
-
     return TcpMonitor(
-        in_srv, nothing, ReentrantLock(), copy(param_names), zeros(Float64, length(param_names)),
-        ReentrantLock(), Threads.Atomic{UInt64}(0),
-        out_srv, nothing, ReentrantLock(), copy(out_names), zeros(Float64, n_out),
-        Threads.Atomic{UInt64}(0), Base.Event(),
-        Vector{UInt8}(undef, nbytes_in),
-        Vector{Float64}(undef, n_out),
-        Vector{UInt8}(undef, n_out * sizeof(Float64)),
-        Threads.Atomic{Bool}(false),
+        v2,
+        in_srv, nothing, ReentrantLock(), copy(param_names),
+        out_srv, nothing, ReentrantLock(), copy(out_names),
+        Threads.Atomic{Int}(0), 0,
+        ntuple(_ -> zeros(Float64, n_out), 3), zeros(Int, 3),
+        1, Threads.Atomic{Int}(2), 3, Base.AsyncCondition(), ReentrantLock(),
+        stride, 0, 0,
+        Threads.Atomic{Int}(0), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0),
+        Threads.Atomic{Int}(0), Threads.Atomic{Int}(0),
+        Task[], nothing, nothing, Threads.Atomic{Bool}(false),
     )
 end
 
 function _monitor_accept_loop!(mon::TcpMonitor, side::Symbol)
     server = side === :in ? mon.in_server : mon.out_server
     lck = side === :in ? mon.in_lock : mon.out_lock
-    names = side === :in ? mon.param_names : mon.out_names
 
     while !mon.closed[]
         new_sock = try
@@ -62,71 +90,86 @@ function _monitor_accept_loop!(mon::TcpMonitor, side::Symbol)
             continue
         end
 
-        try
-            _send_header(new_sock, names)
-        catch
-            try
-                close(new_sock)
-            catch
-            end
-            continue
-        end
-
         lock(lck)
         try
-            old = side === :in ? mon.in_client : mon.out_client
-            if side === :in
-                mon.in_client = new_sock
-            else
-                mon.out_client = new_sock
-            end
-            if old !== nothing
-                try
-                    close(old)
-                catch
+            if !mon.closed[]
+                if side === :in
+                    mon.pending_in = new_sock
+                else
+                    mon.pending_out = new_sock
                 end
             end
         finally
             unlock(lck)
         end
+
+        session_id = max(UInt64(1),rand(UInt64))
+        ready = false
+        try
+            if !mon.closed[]
+                _write_v2_header(new_sock, side === :in ? 1 : 2, session_id,
+                                 length(mon.out_names), mon.v2.metadata)
+                ready = true
+            end
+        catch err
+            err isa Base.IOError || err isa EOFError || rethrow()
+        finally
+            detached = new_sock
+            lock(lck)
+            try
+                if side === :in
+                    mon.pending_in = nothing
+                    if ready && !mon.closed[]
+                        detached, mon.in_client = mon.in_client, new_sock
+                        mon.v2.session[] = session_id
+                    end
+                else
+                    mon.pending_out = nothing
+                    if ready && !mon.closed[]
+                        detached, mon.out_client = mon.out_client, new_sock
+                        mon.next_session += 1
+                        mon.session[] = mon.next_session
+                    end
+                end
+            finally
+                unlock(lck)
+            end
+            if side === :in && ready
+                _wake_session!(mon,mon.v2)
+            end
+            isnothing(detached) || _interrupt_socket!(detached)
+        end
     end
     return nothing
 end
 
-function _monitor_disconnect!(mon::TcpMonitor, side::Symbol)
+function _monitor_disconnect!(mon::TcpMonitor, side::Symbol, failed)
     lck = side === :in ? mon.in_lock : mon.out_lock
     lock(lck)
     try
-        client = side === :in ? mon.in_client : mon.out_client
-        if client !== nothing
-            try
-                close(client)
-            catch
-            end
-            if side === :in
-                mon.in_client = nothing
-            else
-                mon.out_client = nothing
-            end
+        if side === :in
+            mon.in_client === failed || return
+            mon.in_client = nothing
+            mon.v2.session[] = 0
+        else
+            mon.out_client === failed || return
+            mon.out_client = nothing
+            mon.session[] = 0
         end
     finally
         unlock(lck)
     end
-    return nothing
+    if side === :in
+        _wake_session!(mon,mon.v2)
+    end
+    _interrupt_socket!(failed)
 end
 
 function monitor_reader_loop(mon::TcpMonitor, stop_signal::StopSignal)
-    nbytes = length(mon.param_names) * sizeof(Float64)
     @info "Monitor reader started" params = mon.param_names
-
-    while !stop_requested(stop_signal)
-        if nbytes == 0
-            sleep(0.1)
-            continue
-        end
-
-        sock = lock(mon.in_lock) do
-            mon.in_client
+    while !mon.closed[] && !stop_requested(stop_signal)
+        sock, session = @lock mon.in_lock begin
+            mon.in_client, mon.v2.session[]
         end
         if sock === nothing
             sleep(0.01)
@@ -134,20 +177,10 @@ function monitor_reader_loop(mon::TcpMonitor, stop_signal::StopSignal)
         end
 
         try
-            unsafe_read(sock, pointer(mon._read_buf), nbytes)
-            values = reinterpret(Float64, mon._read_buf)
-
-            lock(mon.param_lock)
-            try
-                @inbounds for i in eachindex(mon.param_values)
-                    mon.param_values[i] = ltoh(values[i])
-                end
-                mon.param_seq[] = mon.param_seq[] + UInt64(1)
-            finally
-                unlock(mon.param_lock)
-            end
-        catch
-            _monitor_disconnect!(mon, :in)
+            _read_v2_session!(mon,sock,session)
+        catch err
+            _monitor_disconnect!(mon, :in, sock)
+            err isa InterruptException && rethrow()
         end
     end
 
@@ -155,37 +188,92 @@ function monitor_reader_loop(mon::TcpMonitor, stop_signal::StopSignal)
     return nothing
 end
 
+"""Read independent cumulative counters outside the control loop."""
+function monitor_stats(mon::TcpMonitor)
+    stats = (; published=mon.published[], overwritten=mon.overwritten[],
+            disconnected=mon.disconnected[], decimated=mon.decimated[], sent=mon.sent[])
+    return (; stats..., dropped=mon.v2.ring.dropped[], queue_full=mon.v2.requests.dropped[])
+end
+
+# Slots 1..3 use the low two bits. The single producer sets the fresh
+# bit, and only the single consumer clears it. Both exchanges acquire
+# the returned buffer and release all stores to the relinquished buffer.
+const _FRESH = 4
+const _SLOT = 3
+
+# Session changes can interrupt an old reply task waiting for a control
+# step. They never take the producer's lock or suppress a telemetry wake.
+function _wake_session!(mon,v)
+    @lock v.session_lock begin
+        mon.closed[] || ccall(:uv_async_send, Cint, (Ptr{Cvoid},), v.reply_ready)
+    end
+    return nothing
+end
+
+function _wake_writer!(mon, flag=mon.monitorflag)
+    # Only shutdown competes for this lock. Protect the libuv handle until
+    # the nonblocking send completes.
+    trylock(mon.wake_lock) || return nothing
+    try
+        if !mon.closed[]
+            ccall(:uv_async_send, Cint, (Ptr{Cvoid},), flag)
+        end
+    finally
+        unlock(mon.wake_lock)
+    end
+    return nothing
+end
+
+function _publish_frame!(mon, session)
+    mon.frame_sessions[mon.producer] = session
+    old = Threads.atomic_xchg!(mon.middle, mon.producer | _FRESH)
+    mon.producer = old & _SLOT
+    mon.published[] += 1
+    if old & _FRESH == 0
+        _wake_writer!(mon)
+    else
+        mon.overwritten[] += 1
+    end
+    return nothing
+end
+
+function _take_frame!(mon)
+    mon.middle[] & _FRESH == 0 && return false
+    old = Threads.atomic_xchg!(mon.middle, mon.consumer)
+    mon.consumer = old & _SLOT
+    return true
+end
+
 function monitor_writer_loop(mon::TcpMonitor, stop_signal::StopSignal)
-    nbytes = length(mon.out_names) * sizeof(Float64)
+    v = mon.v2
+    batched = v.batch > 1
+    payload = batched ? zeros(length(mon.out_names)*v.batch) : Float64[]
     @info "Monitor writer started" signals = length(mon.out_names)
-
-    while !stop_requested(stop_signal)
-        wait(mon.monitorflag)
-        Base.reset(mon.monitorflag)
-        stop_requested(stop_signal) && break
-
-        sock = lock(mon.out_lock) do
-            mon.out_client
+    while !mon.closed[] && !stop_requested(stop_signal)
+        try
+            wait(mon.monitorflag)
+        catch err
+            mon.closed[] && break
+            rethrow()
+        end
+        (mon.closed[] || stop_requested(stop_signal)) && break
+        if batched
+            _send_batches!(mon,v,payload)
+            continue
+        end
+        _take_frame!(mon) || continue
+        sock = @lock mon.out_lock begin
+            mon.frame_sessions[mon.consumer] == mon.session[] ? mon.out_client : nothing
         end
         sock === nothing && continue
 
-        while true
-            seq1 = mon.snapshot_seq[]
-            isodd(seq1) && continue
-            copyto!(mon._write_buf, mon.snapshot)
-            seq2 = mon.snapshot_seq[]
-            seq1 == seq2 && break
-        end
-
-        @inbounds for i in eachindex(mon._write_buf)
-            mon._write_buf[i] = htol(mon._write_buf[i])
-        end
-        unsafe_copyto!(pointer(mon._write_bytes), Ptr{UInt8}(pointer(mon._write_buf)), nbytes)
+        frame = mon.frames[mon.consumer]
+        frame .= htol.(frame)
         try
-            unsafe_write(sock, pointer(mon._write_bytes), nbytes)
-            flush(sock)
+            _write_batch(sock,v.steps[mon.consumer],v.times[mon.consumer],1,frame)
+            mon.sent[] += 1
         catch
-            _monitor_disconnect!(mon, :out)
+            _monitor_disconnect!(mon, :out, sock)
         end
     end
 
@@ -195,19 +283,28 @@ end
 
 function close_monitor!(mon::TcpMonitor)
     Threads.atomic_xchg!(mon.closed, true)
-    _monitor_disconnect!(mon, :in)
-    _monitor_disconnect!(mon, :out)
-    if mon.in_server !== nothing
-        try
-            close(mon.in_server)
-        catch
-        end
+    @lock mon.wake_lock begin
+        close(mon.monitorflag)
+        @lock mon.v2.session_lock close(mon.v2.reply_ready)
     end
-    if mon.out_server !== nothing
-        try
-            close(mon.out_server)
-        catch
-        end
+    for server in (mon.in_server, mon.out_server)
+        isnothing(server) || close(server)
     end
+    incoming = @lock mon.in_lock begin
+        sockets = (mon.in_client, mon.pending_in)
+        mon.in_client = mon.pending_in = nothing
+        mon.v2.session[] = 0
+        sockets
+    end
+    outgoing = @lock mon.out_lock begin
+        sockets = (mon.out_client, mon.pending_out)
+        mon.session[] = 0
+        mon.out_client = mon.pending_out = nothing
+        sockets
+    end
+    for sock in (incoming..., outgoing...)
+        isnothing(sock) || _interrupt_socket!(sock)
+    end
+    foreach(wait, mon.tasks)
     return nothing
 end
