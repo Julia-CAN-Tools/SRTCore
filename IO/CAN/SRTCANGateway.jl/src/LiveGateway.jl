@@ -1,0 +1,168 @@
+export TransmitRoute, ReceiveRoute, transmit!, receive!, run_gateway!, open_can, close_can
+
+# A live gateway has separate TX and RX bindings. It never owns a model.
+# Device methods are also usable with an in-memory test transport.
+send_frame!(device::CI.SocketCanDriver, frame) = CI.write(device, frame.canid, frame.data; nonblocking=true)
+function read_frame!(device::CI.SocketCanDriver)
+    raw = CI.read(device; timeout_ms=0)
+    isnothing(raw) && return nothing
+    # Accept only full extended data frames. RTR/error flags are invalid.
+    raw.can_dlc == 8 && raw.can_id & ~CI.CAN_EFF_MASK == CI.CAN_EFF_FLAG ||
+        return nothing
+    CU.CanFrame(raw.can_id & CI.CAN_EFF_MASK, raw.data)
+end
+
+"""Open a prepared Linux CAN interface. Physical use requires explicit opt-in."""
+function open_can(interface::AbstractString; physical=false)
+    details = read(`ip -details link show dev $interface`, String)
+    occursin(r"<[^>]*\bUP\b", details) || error("CAN interface is down")
+    virtual = occursin(r"(?m)^\s*vcan(?:\s|$)", details)
+    physical || virtual || error("physical CAN requires physical=true")
+    virtual || occursin(r"(?m)^\s*can(?:\s|$)", details) || error("expected SocketCAN interface")
+    CI.SocketCanDriver(String(interface))
+end
+
+close_can(device::CI.SocketCanDriver) = CI.close(device)
+
+struct TransmitRoute{R}
+    reader::R
+    sample::SignalBuffer
+    plans::Vector{FramePlan}
+    low::Float64
+    high::Float64
+    command::Bool
+end
+
+function TransmitRoute(bus, group, catalog; max_age_ns=50_000_000, limits=nothing)
+    reader = bind_reader(bus, group; max_age_ns)
+    sample = SignalBuffer(reader)
+    plans, low, high = frame_plans(sample, catalog, limits)
+    TransmitRoute(reader, sample, plans, low, high, limits !== nothing)
+end
+
+function send_sample!(route::TransmitRoute, device)
+    for plan in route.plans
+        send_frame!(device, encode(plan, route.sample))
+    end
+    SNAPSHOT_OK
+end
+
+function zero!(route::TransmitRoute, device)
+    route.command || throw(ArgumentError("not a command route"))
+    fill!(route.sample, 0.0)
+    send_sample!(route, device)
+end
+
+"""Transmit new valid samples only. A missing or stale command sends zero."""
+function transmit!(route::TransmitRoute, device; now=nothing)
+    result = read_snapshot!(route.sample, route.reader; now)
+    if result.status == SNAPSHOT_OK
+        if route.command
+            for i in eachindex(route.sample.values)
+                route.sample[i] = clamp(route.sample[i], route.low, route.high)
+            end
+        end
+        return send_sample!(route, device)
+    elseif result.status == UNCHANGED
+        return UNCHANGED
+    end
+    route.command && zero!(route, device)
+    result.status
+end
+
+mutable struct ReceiveRoute{W}
+    writer::W
+    sample::SignalBuffer
+    plans::Vector{FramePlan}
+    low::Float64
+    high::Float64
+    window_ns::UInt64
+    next_frame::Int
+    first_stamp::UInt64
+    sequence::UInt64
+    epoch::UInt64
+end
+
+function ReceiveRoute(bus, group, owner, catalog; limits=nothing, window_ns=5_000_000)
+    window_ns > 0 || throw(ArgumentError("receive window"))
+    writer = bind_writer(bus, group, owner)
+    sample = SignalBuffer(writer)
+    plans, low, high = frame_plans(sample, catalog, limits)
+    ReceiveRoute(writer, sample, plans, low, high, UInt64(window_ns), 1, UInt64(0), UInt64(0), UInt64(0))
+end
+
+"""Assemble one ordered frame set; a missing frame never refreshes a sample."""
+function receive!(route::ReceiveRoute, frame; stamp=monotonic_ns())
+    # A first frame always starts a fresh set. Do not combine fragments across
+    # a timeout, duplicate first frame, or unexpected ordering.
+    if frame.canid == first(route.plans).id
+        route.next_frame = 1
+        route.first_stamp = stamp
+    elseif route.next_frame == 1
+        return NO_DATA
+    end
+    if stamp < route.first_stamp || stamp - route.first_stamp > route.window_ns
+        route.next_frame = 1
+        return STALE
+    end
+    plan = route.plans[route.next_frame]
+    if frame.canid != plan.id
+        # Ignore traffic for unrelated identifiers; discard out-of-order
+        # fragments belonging to this catalog.
+        if any(p -> p.id == frame.canid, route.plans)
+            route.next_frame = 1
+        end
+        return NO_DATA
+    end
+    bits = CU.data_to_int(frame.data)
+    for (slot, signal) in plan.fields
+        value = CU.extract_signal(bits, signal) * signal.scaling + signal.offset
+        route.sample[slot] = clamp(value, route.low, route.high)
+    end
+    route.next_frame += 1
+    route.next_frame <= length(route.plans) && return NO_DATA
+    route.next_frame = 1
+    route.sequence == 0 && (route.epoch = route.first_stamp)
+    route.sequence += 1
+    # The existing protocol carries no sender timestamp or sequence. Use
+    # local acquisition time and the receiver's own monotonically increasing
+    # sample number; model ticks never compare a remote step number.
+    publish!(route.writer, route.sample, route.sequence, (route.first_stamp-route.epoch)/1e9;
+             timestamp_ns=route.first_stamp)
+end
+
+configure_rx!(device, route) = nothing
+function configure_rx!(device::CI.SocketCanDriver, route)
+    filters = [CI.CanFilter(plan.id | CI.CAN_EFF_FLAG, typemax(UInt32)) for plan in route.plans]
+    CI.set_filters!(device, filters)
+end
+
+"""
+Run only CAN I/O. Poll RX independently of the model and transmit at the
+configured release period. All useful state is exchanged through the bus.
+The caller owns the device and can run this function in a separate process.
+"""
+function run_gateway!(tx::TransmitRoute, rx::ReceiveRoute, tx_device, rx_device=tx_device;
+                      stop=()->false, period_ns=UInt64(10_000_000),
+                      poll_ns=UInt64(1_000_000), max_frames=64)
+    period_ns > 0 && poll_ns > 0 && max_frames > 0 || throw(ArgumentError("gateway timing"))
+    next_tx = Ref{UInt64}(monotonic_ns())
+    try
+        configure_rx!(rx_device, rx)
+        run_periodic!(() -> stop() || bus_status(tx.reader.bus) != SNAPSHOT_OK,
+                      UInt64(poll_ns)) do _, now
+            # Bound the per-release work. A flood cannot starve transmission.
+            for _ in 1:max_frames
+                frame = read_frame!(rx_device)
+                isnothing(frame) && break
+                receive!(rx, frame; stamp=monotonic_ns())
+            end
+            if now >= next_tx[]
+                transmit!(tx, tx_device)
+                next_tx[] += ((now-next_tx[]) ÷ period_ns + 1) * period_ns
+            end
+        end
+    finally
+        tx.command && zero!(tx, tx_device)
+    end
+end

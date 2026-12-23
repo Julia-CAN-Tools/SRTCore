@@ -1,13 +1,12 @@
 # SystemSimulator Agent Instructions
 
-Follow the workspace `../AGENTS.md`. This is the deterministic runtime used by all
-plants and controllers.
+Follow the workspace `../AGENTS.md`. This is the deterministic runtime used by Phase 4 model adapters.
 
-- Preserve the `AbstractIO` contract, `AbstractSystem` hooks, signal namespacing,
+- Preserve the `AbstractSystem` hooks, signal namespacing,
   lifecycle behavior, logger ordering, and TCP handshake/frame ordering.
-- Run runtimes with multiple Julia threads. Each IO owns reader/parser/writer
-  tasks; global tasks include control, logging, monitoring, and shutdown.
+- Run runtimes with multiple Julia threads. Keep driver, logging and TCP work in
+  independent services.
 - Keep steady-state loops allocation-free: bind names to slots at setup,
   preallocate buffers, avoid closure-based locking, and do not log in hot paths.
-- Tests use mock IO/local TCP and are offline.
+- Run offline tick and transaction tests here. Use the independent services for local TCP regression tests.
 - Verify with `julia --threads=auto --project=. test/runtests.jl`.

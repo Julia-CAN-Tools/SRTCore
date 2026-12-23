@@ -41,14 +41,6 @@ function bind_lifecycle(params::SignalBuffer)
     return LifecycleSlots(base...,extra...)
 end
 
-"""Bind a coordinated run to the V2 control session that prepared it."""
-function bind_experiment!(lc::SystemLifecycle, runtime)
-    if lc.coordinated && !isnothing(runtime.monitor)
-        lc.session = runtime.monitor.v2.session
-    end
-    return bind_lifecycle(runtime.params)
-end
-
 function _advance!(lc, start, stop, duration, dt, reset, requested)
     starting = start > lc.prev_start_cmd
     stopping = stop > lc.prev_stop_cmd

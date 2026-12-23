@@ -1,0 +1,18 @@
+name = "SRTLogger"
+uuid = "c78aa25c-f6ec-4eb9-b50f-2c8096b7d9ea"
+version = "0.1.0"
+
+[deps]
+SystemSimulator = "c7bcbf84-9101-467e-8fba-73742d6023ba"
+
+[sources]
+SystemSimulator = {path = "../../../SystemSimulator.jl"}
+
+[compat]
+julia = "1.12"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

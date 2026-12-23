@@ -1,0 +1,120 @@
+module SRTCANGateway
+using SystemSimulator
+import CANInterface as CI
+import CANUtils as CU
+import J1939Parser as CP
+export Route, Loopback, transfer!, zero!, virtual_registry
+
+struct Loopback end
+exchange(::Loopback,frame) = frame
+function virtual_registry(registry)
+    groups = SignalGroup[registry.groups...]
+    for g in registry.groups
+        g.name in (:plant_state,:controller_command) || continue
+        push!(groups,SignalGroup(Symbol(g.name,:_rx),:gateway,g.names,g.units))
+    end
+    SignalRegistry(groups)
+end
+
+struct FramePlan
+    id::UInt32
+    fields::Vector{Tuple{Int,CU.Signal}}
+end
+struct Route{R,W,D}
+    reader::R
+    writer::W
+    input::SignalBuffer
+    decoded::SignalBuffer
+    plans::Vector{FramePlan}
+    device::D
+    low::Float64
+    high::Float64
+    actuator::Bool
+end
+function Route(bus,name,catalog,device;max_age_ns=50_000_000,limits=nothing)
+    reader = bind_reader(bus,name;max_age_ns)
+    writer = bind_writer(bus,Symbol(name,:_rx),:gateway)
+    src = SignalBuffer(reader)
+    dst = SignalBuffer(writer)
+    src.schema.names == dst.schema.names || throw(ArgumentError("route schema"))
+    plans, low, high = frame_plans(src,catalog,limits)
+    Route(reader,writer,src,dst,plans,device,Float64(low),Float64(high),!isnothing(limits))
+end
+
+# Compile the catalog into slot indices once. Both offline and live routes
+# use the same validation, bit layout, scaling and command limits.
+function frame_plans(src,catalog,limits)
+    slots = Dict(lowercase(n)=>i for (i,n) in enumerate(signal_names(src)))
+    plans = FramePlan[]
+    used = Int[]
+    for msg in catalog
+        fields = Tuple{Int,CU.Signal}[]
+        for sig in msg.signals
+            isfinite(sig.scaling) && sig.scaling > 0 && isfinite(sig.offset) &&
+                0 < sig.length <= 32 || throw(ArgumentError("invalid field"))
+            slot = slots[lowercase(sig.name)]
+            push!(used,slot)
+            push!(fields,(slot,sig))
+        end
+        push!(plans,FramePlan(CP.encode_can_id(msg.canid),fields))
+    end
+    sort(used) == collect(1:length(src)) && allunique(p.id for p in plans) ||
+        throw(ArgumentError("incomplete or ambiguous catalog"))
+    low,high = isnothing(limits) ? (-Inf,Inf) : limits
+    if !isnothing(limits)
+        isfinite(low) && isfinite(high) && low <= 0 <= high || throw(ArgumentError("limits"))
+        for plan in plans, (_,s) in plan.fields
+            s.offset <= low && high <= s.offset+s.scaling*((1<<s.length)-1) ||
+                throw(ArgumentError("limits exceed encoding range"))
+        end
+    end
+    plans, Float64(low), Float64(high)
+end
+
+function encode(plan,src)
+    bits = UInt64(0)
+    for (slot,s) in plan.fields
+        raw = clamp((src[slot]-s.offset)/s.scaling,0.,Float64((1<<s.length)-1))
+        bits = CU.add_signal(bits,round(UInt64,raw),s)
+    end
+    CU.CanFrame(plan.id,CU.uint_to_payload(bits))
+end
+function send_frames!(route)
+    for plan in route.plans
+        frame = exchange(route.device,encode(plan,route.input))
+        isnothing(frame) && return DISCONNECTED
+        frame.canid == plan.id || return INVALID
+        bits = CU.data_to_int(frame.data)
+        for (slot,s) in plan.fields
+            value = CU.extract_signal(bits,s)*s.scaling+s.offset
+            route.decoded[slot] = clamp(value,route.low,route.high)
+        end
+    end
+    SNAPSHOT_OK
+end
+function zero!(route)
+    route.actuator || throw(ArgumentError("not a command route"))
+    fill!(route.input,0.)
+    send_frames!(route)
+end
+
+"""Publish only complete frame sets. A failed transfer never refreshes an old sample."""
+function transfer!(route;enabled=false,now=nothing)
+    result = read_snapshot!(route.input,route.reader;now)
+    m = result.metadata
+    valid = enabled && result.status in (SNAPSHOT_OK,UNCHANGED)
+    if !valid
+        route.actuator && zero!(route) != SNAPSHOT_OK && return DISCONNECTED
+        return enabled ? result.status : INVALID
+    end
+    if route.actuator
+        for i in eachindex(route.input.values)
+            route.input[i] = clamp(route.input[i],route.low,route.high)
+        end
+    end
+    status = send_frames!(route)
+    status == SNAPSHOT_OK || return status
+    publish!(route.writer,route.decoded,m.step,m.simulation_time;timestamp_ns=m.timestamp_ns)
+end
+include("LiveGateway.jl")
+end

@@ -182,19 +182,26 @@ function _validate_canid(canid::UInt32, extended::Bool)
 end
 
 """
-    write(sc, canid, data::NTuple{8,UInt8}; extended=true)
+    write(sc, canid, data::NTuple{8,UInt8}; extended=true, nonblocking=false)
 
-Write a CAN frame with an 8-byte tuple payload.
+Write a CAN frame with an 8-byte tuple payload. With `nonblocking=true`, a full transmit queue produces a SocketCANError instead of waiting.
 When `extended=true` (default), `CAN_EFF_FLAG` is ORed into `canid`.
 """
-function write(sc::SocketCanDriver, canid::UInt32, data::NTuple{8,UInt8}; extended::Bool=true)
+function write(sc::SocketCanDriver, canid::UInt32, data::NTuple{8,UInt8}; extended::Bool=true, nonblocking::Bool=false)
     @atomic(sc.closed) && throw(SocketCANError("write() on closed SocketCanDriver '$(sc.channelname)'"))
     _validate_canid(canid, extended)
     id = extended ? (canid | CAN_EFF_FLAG) : canid
     raw = sc._write_buf
     raw[] = CanFrameRaw(id, UInt8(CAN_MAX_DLC), 0x00, 0x00, 0x00, data)
-    nbytes = ccall(:write, Cssize_t, (Cint, Ptr{CanFrameRaw}, Csize_t),
-                    Cint(sc.handler), raw, Csize_t(sizeof(CanFrameRaw)))
+    # Live services use MSG_DONTWAIT so a full CAN transmit queue cannot
+    # block their receive loop or shutdown. Existing callers keep blocking I/O.
+    nbytes = if nonblocking
+        ccall(:send, Cssize_t, (Cint, Ptr{CanFrameRaw}, Csize_t, Cint),
+              sc.handler, raw, Csize_t(sizeof(CanFrameRaw)), Cint(0x40))
+    else
+        ccall(:write, Cssize_t, (Cint, Ptr{CanFrameRaw}, Csize_t),
+              sc.handler, raw, Csize_t(sizeof(CanFrameRaw)))
+    end
     nbytes == sizeof(CanFrameRaw) && return nothing
     throw(SocketCANError("write() failed on '$(sc.channelname)': $(Libc.strerror(Libc.errno()))"))
 end

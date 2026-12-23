@@ -1,0 +1,6 @@
+Sys.islinux() || error("Shared memory requires Linux")
+src = joinpath(@__DIR__, "guard.c")
+lib = joinpath(@__DIR__, "libguard.so")
+tmp = tempname(@__DIR__)
+run(`cc -std=c11 -Wall -Wextra -O2 -pthread -shared -fPIC $src -o $tmp`)
+Base.Filesystem.rename(tmp, lib)

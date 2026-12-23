@@ -1,0 +1,19 @@
+name = "SRTMonitor"
+uuid = "2a30375e-5fe4-47e3-be63-3f4415f6e682"
+version = "0.1.0"
+
+[deps]
+SystemSimulator = "c7bcbf84-9101-467e-8fba-73742d6023ba"
+Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
+
+[sources]
+SystemSimulator = {path = "../../../SystemSimulator.jl"}
+
+[compat]
+julia = "1.12"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

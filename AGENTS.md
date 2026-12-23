@@ -10,15 +10,19 @@ own `AGENTS.md` before editing that package.
 | `IO/CAN/Protocols/CANUtils.jl` | CAN signal and frame encoding | Offline unit tests |
 | `IO/CAN/Protocols/J1939Parser.jl` | J1939 identifiers, messages, and catalogs | Offline unit tests |
 | `IO/CAN/Drivers/CANInterface.jl` | Linux SocketCAN driver | Offline load; CAN tests only on verified `vcan` |
-| `SystemSimulator.jl` | Deterministic threaded control runtime | Offline threaded tests |
+| `SystemSimulator.jl` | Bus-driven model execution and request handling | Offline tick tests |
+| `SystemSimulator.jl/src/Signals`, `SystemSimulator.jl/src/Communication` | Signal contracts and storage | Backend conformance and process tests |
+| `SystemSimulator.jl/src/Experiments` | Experiment coordination | Offline lockstep and timing tests |
+| `IO/CAN/SRTCANGateway.jl`, `IO/TCP/SRTMonitor.jl`, `IO/File/SRTLogger.jl` | Independent services | Offline codec, localhost, history tests |
 | `UI/SRTBonito.jl` | Bonito TCP monitoring and plotting UI | Offline/local-loopback tests |
 
 The dependency direction is:
 
 ```text
 CANUtils <- J1939Parser
-CANInterface + CANUtils + J1939Parser <- SystemSimulator
-SRTBonito connects to SystemSimulator monitor sockets over TCP
+SystemSimulator <- SRTCANGateway, SRTMonitor, SRTLogger
+CANInterface + CANUtils + J1939Parser <- SRTCANGateway
+SRTBonito connects to V2 monitor sockets over TCP
 ```
 
 Packages are unregistered. Preserve relative `[sources]` paths and never replace
@@ -36,7 +40,7 @@ local packages with registry packages of the same name.
 
 ## Verification
 
-Use the smallest relevant offline command:
+Use the smallest relevant offline command. Run `./check-phase4.sh` for the offline migration suite. It builds the native guard and includes both sibling examples.
 
 ```bash
 julia --project=IO/CAN/Protocols/CANUtils.jl IO/CAN/Protocols/CANUtils.jl/test/runtests.jl

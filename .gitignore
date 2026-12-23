@@ -8,3 +8,4 @@ deps/deps.jl
 .idea/
 .vscode/
 *~
+/SRTSharedMemory.jl/deps/*.so

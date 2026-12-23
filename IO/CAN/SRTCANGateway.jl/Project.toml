@@ -1,0 +1,24 @@
+name = "SRTCANGateway"
+uuid = "30aa0d12-9a46-4f70-a249-2d63fd7594d2"
+version = "0.1.0"
+
+[deps]
+SystemSimulator = "c7bcbf84-9101-467e-8fba-73742d6023ba"
+CANUtils = "cda4bd93-d5c6-49f2-9dbf-c90406d773d0"
+CANInterface = "44756509-f907-4102-b943-bbf9a270a596"
+J1939Parser = "a65d7beb-48e4-42fa-bd3a-ef6c57044cbc"
+
+[sources]
+SystemSimulator = {path = "../../../SystemSimulator.jl"}
+CANUtils = {path = "../Protocols/CANUtils.jl"}
+CANInterface = {path = "../Drivers/CANInterface.jl"}
+J1939Parser = {path = "../Protocols/J1939Parser.jl"}
+
+[compat]
+julia = "1.12"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

@@ -24,3 +24,8 @@ The control task calls this once for a queued
 candidate. Keep it bounded and allocation-free. Do not mutate the system.
 """
 valid_monitor_parameters(::AbstractSystem, candidate) = true
+
+
+# A simulated plant may explicitly choose safe replacement inputs when the
+# peer is unavailable. Controllers default to invalid zero output.
+fallback_inputs!(::AbstractSystem, inputs) = false
