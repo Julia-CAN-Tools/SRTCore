@@ -1,0 +1,31 @@
+:root { --ink: #123342; --teal: #006e69; --wash: #eef7f6; }
+body { color: #243b47; line-height: 1.58; }
+h1, h2, h3, .navbar-brand { font-weight: 650; letter-spacing: -.025em; }
+h1, h2, h3 { color: var(--ink); }
+h1 { overflow-wrap: anywhere; }
+h2 { margin-top: 2rem; font-size: 1.52rem; }
+main a, .sidebar-item .active, #TOC a.active { color: var(--teal) !important; }
+main a { text-underline-offset: .2em; }
+main .subtitle { color: #48606d; font-size: 1.12rem; }
+main code:not(.sourceCode) { color: #724038; overflow-wrap: anywhere; }
+main pre code { color: inherit !important; }
+main table { font-size: .93rem; }
+main th { background: var(--wash) !important; color: var(--ink) !important; }
+main td, main th { overflow-wrap: anywhere; }
+main .sourceCode { border-radius: .35rem; }
+.navbar-brand { letter-spacing: -.03em; }
+.flow { display: flex; gap: .65rem; align-items: center; margin: 1.4rem 0; }
+.flow > div { flex: 1; min-width: 0; padding: .9rem; background: var(--wash);
+  border-top: 3px solid var(--teal); border-radius: .2rem; }
+.flow strong, .flow span { display: block; }
+.flow span { font-size: .86rem; color: #435c66; }
+.flow b { color: var(--teal); }
+@media (max-width: 640px) {
+  .flow { flex-direction: column; gap: .2rem; }
+  .flow > div { width: 100%; }
+  .flow b { transform: rotate(90deg); }
+}
+#TOC > ul.collapse { display: block; }
+@media (min-width: 641px) {
+  main table th:first-child { width: 26%; }
+}

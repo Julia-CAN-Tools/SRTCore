@@ -1,0 +1,57 @@
+---
+title: Experiments (SystemSimulator)
+subtitle: "Deterministic lockstep execution and child process supervision"
+---
+
+**Project**  `SystemSimulator.jl`
+
+**Entry point**  `src/Experiments/Experiments.jl`
+
+## Execution entry points
+
+The finite offline coordinator accepts a generic observation callback. Application packages own CAN and observation composition.
+
+| API | Contract |
+|---|---|
+| `lockstep(registry, clock, settings, make_plant, make_controller, entry; mode=:mil, timeout=60.0, telemetry=nothing)` | Validate a finite, strictly increasing clock and run a local or split-process experiment. |
+| `worker(make_controller)` | Read trusted startup data from standard input, attach to the shared session and compute one command per state. |
+
+The low-level API accepts factory functions so SRTCore never has to import either example model. Use the application entry points for normal runs.
+
+## Factory contract
+
+`make_plant(bus, settings)` initializes the integrator and publishes state zero. It returns a function accepting `(k, t, next_time)`. This function consumes command $k$ and publishes the next state. `make_controller(bus, settings)` returns a function accepting `(k, t)` that publishes command $k$. Both callbacks return a signal status.
+
+The registry must include `plant_state` and `controller_command`. Offline CAN factories also accept `source` and `age` keyword arguments so the coordinator can substitute the decoded groups and age limit. The result contains `time` and `samples`, with state rows followed by command rows. The application offline codec runs also return `worst_lateness_ns` (zero).
+
+## Application calls
+
+These commands run from the SRTCore root with the sibling checkouts in place. Build the [shared helper](Communication.qmd) before SIL or offline CAN.
+
+```bash
+julia --project=../DroneExample/DroneExperiment.jl -e '
+    using DroneExperiment
+    r = DroneExperiment.simulate(mode=:mil, dt=0.01, duration=0.2)
+    @assert size(r.samples) == (8, 21)'
+
+julia --project=../AcrobotExample/AcrobotExperiment.jl -e '
+    using AcrobotExperiment
+    r = AcrobotExperiment.simulate(mode=:sil, dt=0.01, duration=0.2)
+    @assert size(r.samples) == (6, 21)'
+```
+
+The SIL child runs under the active Julia project. It must be able to import the example package. The launcher evaluates the supplied entry expression and deserializes startup data, so only use trusted local configuration. A worker exit, wrong step or expired wait aborts the run. Cleanup closes the bus and terminates a remaining child.
+
+## Timing and observation
+
+Independent real-time execution lives in [Runtime](SystemSimulator.qmd).
+Application offline wrappers provide paired trace records and optional logging.
+For live execution attach the independent [gateway](SRTCANGateway.qmd),
+[monitor](SRTMonitor.qmd) and [logger](SRTLogger.qmd) to the shared region.
+
+## Offline verification
+
+```bash
+julia SystemSimulator.jl/deps/build.jl
+julia --threads=4 --project=SystemSimulator.jl SystemSimulator.jl/test/runtests.jl
+```

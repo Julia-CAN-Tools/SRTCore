@@ -1,0 +1,60 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - "*.qmd"
+    - "packages/*.qmd"
+
+website:
+  title: SRTCore
+  description: Julia simulation runtime, signal exchange and experiment services
+  search: true
+  page-navigation: true
+  navbar:
+    background: "#123342"
+    left:
+      - text: Overview
+        href: index.qmd
+      - architecture.qmd
+      - verification.qmd
+  sidebar:
+    style: docked
+    collapse-level: 2
+    contents:
+      - section: Runtime and signals
+        contents:
+          - packages/Signals.qmd
+          - packages/Communication.qmd
+          - packages/SystemSimulator.qmd
+          - packages/Experiments.qmd
+      - section: CAN transport
+        contents:
+          - packages/CANUtils.qmd
+          - packages/J1939Parser.qmd
+          - packages/CANInterface.qmd
+          - packages/SRTCANGateway.qmd
+      - section: Observability
+        contents:
+          - packages/SRTMonitor.qmd
+          - packages/SRTLogger.qmd
+          - packages/SRTBonito.qmd
+      - section: Comparison
+        contents:
+  page-footer:
+    left: "SRTCore · Phase 4"
+    right: "Offline verification does not authorize hardware use."
+
+format:
+  html:
+    theme: cosmo
+    html-math-method: mathml
+    css: styles.css
+    toc: true
+    toc-depth: 2
+    toc-expand: true
+    code-copy: true
+    code-overflow: wrap
+    smooth-scroll: true
+    link-external-newwindow: true
+execute:
+  enabled: false

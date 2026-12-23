@@ -1,0 +1,101 @@
+---
+title: SystemSimulator
+subtitle: "Model hooks, tick boundaries and owner-side control"
+---
+
+**Project**  `SystemSimulator.jl`
+
+**Entry point**  `src/SystemSimulator.jl`
+
+## Start here
+
+Read the expanded guide in `SystemSimulator.jl/tutorials/first-loop/guide.pdf` for a complete cart simulation, worked shared-memory layouts, process startup and an independent drone deployment walkthrough with a device-free exercise. Its Typst source and runnable Julia cart example sit beside the PDF.
+
+Use `using SystemSimulator` to access all components. The implementation is organised into directories and included in one Julia module. Applications and adapters share the same types and functions.
+
+| Source directory | Implementation |
+|---|---|
+| [SystemSimulator.jl/src/Signals](Signals.qmd) | Group contracts, local storage, snapshots, history and command client |
+| [SystemSimulator.jl/src/Communication](Communication.qmd) | Shared storage, process attachment and native guards |
+| `SystemSimulator.jl/src/Runtime` | Model hooks, lifecycle, tick, independent scheduling and remote owner |
+| [SystemSimulator.jl/src/Experiments](Experiments.qmd) | Model factories, lockstep and worker supervision |
+
+The base package does not open devices, start workers or require the native helper on import. The application can load `SRTCANGateway`, `SRTLogger` and `SRTMonitor` independently. The core has no I/O extensions. An adapter imports the same `SystemSimulator` types as its application.
+
+## Runtime construction
+
+`SimulationRuntime(system, bus, target, groups, output, dt; max_age_ns, max_skew_ns, parameter_group, capacity=32)` builds an inactive runtime. The core uses only the Julia standard libraries Mmap and Serialization.
+
+Supply the model's owner symbol as `target` and a tuple of input group symbols as `groups`. Field order follows the tuple and each group's schema. Duplicate input names are rejected. The output group must belong to the target. `dt` is a positive, finite period in seconds. Age and skew default to the maximum unsigned 64-bit value, so live applications must choose explicit limits.
+
+## Model interface
+
+| Hook | Responsibility |
+|---|---|
+| `parameter_names(system)` | Return writable model slot names in a stable order. |
+| `initialize_parameters!(system, params)` | Populate starting values before binding. |
+| `bind!(system, runtime)` | Cache required input, output and parameter indices. |
+| `SystemSimulator.valid_monitor_parameters(system, candidate)` | Check the candidate without changing model state. |
+| `parameters_updated!(system, candidate)` | Apply a validated change to model state. |
+| `control_step!(system, inputs, outputs, params, dt)` | Read inputs and write all required outputs using preallocated storage. |
+| `SystemSimulator.reset_model!(system, params)` | Opt into a complete reset while inactive. The default rejects reset. |
+
+The hook definitions are in `src/Interfaces/AbstractSystem.jl`. The following standalone example exercises a stateless model. Its command is issued before the first tick and acknowledged during that tick.
+
+```julia
+using SystemSimulator
+
+struct Gain <: AbstractSystem end
+function SystemSimulator.control_step!(::Gain, x, u, p, dt)
+    u[1] = 2.0 * x[1]
+    nothing
+end
+
+registry = SignalRegistry([
+    SignalGroup(:state, :plant, ["x"], ["m"]),
+    SignalGroup(:command, :model, ["u"], ["N"])
+])
+bus = LocalSignalBus(registry)
+try
+    source = bind_writer(bus, :state, :plant)
+    x = SignalBuffer(source)
+    x[1] = 3.0
+    @assert publish!(source, x, 0, 0.0) == SNAPSHOT_OK
+    rt = SimulationRuntime(Gain(), bus, :model, (:state,), :command, 0.01)
+    start = Request(bus.session, :model, 1, :start)
+    submit!(rt, start)
+    @assert tick!(rt, 0, 0.0) == SNAPSHOT_OK
+    @assert acknowledge(start) == :applied && rt.outputs[1] == 6.0
+finally
+    close!(bus)
+end
+```
+
+## Tick and failure semantics
+
+`tick!(rt, k, t; expected=k, output_step=k, output_time=t)` handles at most one queued request, checks all snapshots and skew, gathers slots and invokes the model. A plant consuming command $k$ can set `output_step=k+1` and supply the next simulation time. Free-running readers can use `expected=nothing` with explicit age limits.
+
+An inactive, inhibited or invalid tick attempts to publish an invalid zero result. Publication can itself fail, so check the returned status. Exceptions in model application or control latch a fault. `inhibit!` prevents further activation independently of queue capacity. Retire the runtime after a fault.
+
+## Independent execution
+
+`run!(runtime; stop=()->false, remote=nothing)` runs one model indefinitely
+until the supplied predicate, fault, inhibition or bus disconnection. It uses
+absolute monotonic releases, reads the latest valid snapshots without matching
+peer step numbers, and publishes invalid zero on shutdown. A simulated plant
+may define `fallback_inputs!(system, inputs)` to fill safe replacement inputs
+and return true. The default rejects missing inputs. The caller creates and
+owns the shared region and can attach independent services in other processes.
+
+## Local and remote control
+
+For a single local producer, `submit!` enqueues a `Request`. Keep it unchanged while pending. The owner retains the latest processed ID and result for deduplication. Earlier IDs expire. A rejected parameter patch leaves the accepted buffer unchanged.
+
+For a remote sequencer, declare `command_groups` and bind `RemoteControl(rt)`. Call `remote_tick!` in place of `tick!` and leave the local queue unused. The owner sends its acknowledgement after the tick. A busy reply is retried without repeating the mutation. The default remote request age limit is one second. See `src/Runtime/RemoteControl.jl` and [SRTMonitor](SRTMonitor.qmd).
+
+## Offline verification
+
+```bash
+julia SystemSimulator.jl/deps/build.jl
+julia --threads=4 --project=SystemSimulator.jl SystemSimulator.jl/test/runtests.jl
+```

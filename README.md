@@ -1,17 +1,78 @@
 # SRTCore
 
-Shared Julia infrastructure for SRT examples:
+[First closed loop](SystemSimulator.jl/tutorials/first-loop/guide.pdf) · [Quarto documentation](docs/index.qmd) · [Architecture](docs/architecture.qmd) · [Verification](docs/verification.qmd)
 
-- `IO/CAN/Drivers/CANInterface.jl` — Linux SocketCAN transport
-- `IO/CAN/Protocols/CANUtils.jl` — CAN signal and frame encoding
-- `IO/CAN/Protocols/J1939Parser.jl` — J1939 message definitions and catalogs
-- `IO/CAN/SRTCanAdapter.jl` — SystemSimulator CAN adapter
-- `IO/TCP/SRTMonitorProtocol.jl` and `IO/TCP/SRTMonitorServer.jl` — monitor wire protocol and server
-- `IO/File/SRTCSVLogger.jl` — buffered CSV logging
-- `SystemSimulator.jl` — deterministic threaded runtime
-- `UI/SRTBonito.jl` — TCP-connected Bonito dashboards
+Run `quarto preview docs` from this repository to browse the documentation and search the package and module pages. Run `quarto render docs` to build the static site in `docs/_site/`.
 
-The packages are unregistered and use relative path dependencies. Keep
-`SRTCore`, `DroneExample`, and `AcrobotExample` as sibling repositories.
+The Phase 4 runtime runs models against a signal bus. Keep the unregistered
+SRTCore, DroneExample and AcrobotExample checkouts side by side. Use matching
+branches and Julia 1.13 for the checked-in manifests.
 
-See [AGENTS.md](AGENTS.md) for verification and safety requirements.
+| Project | Purpose |
+| --- | --- |
+| SystemSimulator.jl/src/Signals | Ordered Float64 signals, groups, local snapshots, history and control messages |
+| SystemSimulator.jl/src/Communication | Shared file mapping and process-shared robust pthread locks on little-endian 64-bit Linux |
+| [SystemSimulator.jl](SystemSimulator.jl/README.md) | Model ticks, parameter validation and lifecycle |
+| SystemSimulator.jl/src/Experiments | Lockstep coordination, process startup, deadlines and optional telemetry |
+| IO/CAN/SRTCANGateway.jl | Prebound J1939 encoding, decoding and virtual links |
+| IO/TCP/SRTMonitor.jl | V2 server, snapshot streaming and command forwarding |
+| IO/File/SRTLogger.jl | CSV history and sequence index |
+| UI/SRTBonito.jl | TCP dashboard |
+
+## Offline checks
+
+Run from SRTCore. The shared-memory helper needs a C11 compiler and pthreads.
+Build it once per checkout and rebuild after native source changes. Local MIL
+does not need the native helper. The complete script includes localhost TCP,
+process-death tests, both examples and a same-process exchange microbenchmark.
+
+```bash
+julia SystemSimulator.jl/deps/build.jl
+./check-phase4.sh
+```
+
+Use `julia --project=PROJECT -e 'using Pkg; Pkg.instantiate()'` for each
+project whose dependencies are missing. No plotting backend is needed for
+trajectory comparisons. The suite includes independent direct-integration trajectory checks.
+
+## Execution contracts
+
+Model-in-the-loop (MIL) runs both models locally. Software-in-the-loop (SIL)
+starts a child Julia controller with trusted startup data on stdin. Matching
+state and command steps act as a barrier. The plant publishes state zero,
+the controller publishes command zero, and only then may the plant advance.
+The terminal sample records the command without an extra integration.
+A fresh run always creates a new session. On process exit, timeout or bad data
+the coordinator aborts, invalidates the bus and retires the worker.
+
+A group has one declared writer and a fixed order of names and units. A
+registry mismatch prevents attachment. Readers bind private scratch buffers
+and cursors. Each publication atomically commits one whole group. Readers
+must check status before using a buffer. Unchanged samples retain their
+acquisition time. Maximum age is inclusive. Invalid and stale snapshots
+cannot authorize a command. History readers have separate cursors and count
+overwrites. Size a stream for its rate times the maximum reader delay.
+
+A shared region is a private temporary file with a versioned header,
+descriptors, one mutex per group and a ring of fixed-width records. The
+creator unlinks it on close. Participants only detach. A process dying with
+a lock held poisons the session on the next acquisition. Restart from fresh
+initial conditions. Only trusted same-host participants may map the file.
+The schema identifier checks layout compatibility and provides no authentication.
+
+Independent live execution uses `SystemSimulator.run!(runtime; stop)` for
+one model per process. The runtime reads its inputs, steps the model, and
+publishes outputs every release; it imports no transport or observation
+services. CAN TX/RX use `SRTCANGateway.run_gateway!`; observers use
+`SRTLogger.run_logger!` and `SRTMonitor.run_monitor!`. All attach to a shared
+region using the same registry and session. The application defines ownership.
+
+The example projects provide role-specific session, model, gateway, logger and
+monitor commands in `examples/deploy.jl`. Virtual and physical CAN use these
+independent processes; offline CAN remains a deterministic application codec
+comparison. The live model uses a 50 ms input age limit and the gateway uses a
+100 Hz TX period. Hardware operation requires a prepared interface and explicit
+physical opt-in. These paths require separate verification under real transport
+load. See [AGENTS.md](AGENTS.md) for the hardware boundary.
+
+See the [Phase 4 validation record](validation-phase4.md) for measured results and open release gates.

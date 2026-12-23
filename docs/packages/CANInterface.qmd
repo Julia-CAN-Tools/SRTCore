@@ -1,0 +1,47 @@
+---
+title: CANInterface
+subtitle: "Linux SocketCAN driver and the hardware boundary"
+---
+
+**Project**  `IO/CAN/Drivers/CANInterface.jl`
+
+**Entry point**  `src/CANInterface.jl`
+
+::: {.callout-warning}
+## Opening a driver accesses a live interface
+
+This page's verification command loads the package only. Do not open a device, run the transport test suite or transmit on a physical link as part of an offline check. Physical transmission, interface reconfiguration, privileged setup, replay and actuator startup require separate explicit approval.
+:::
+
+## Driver contract
+
+`SocketCanDriver(channelname)` opens and binds a Linux raw CAN socket. The constructor can fail if the interface does not exist or permission is denied. The driver owns reusable receive, transmit and polling buffers. Assign an unambiguous owner to each IO path and close every successfully opened driver.
+
+| API | Behavior |
+|---|---|
+| `CANInterface.read(driver; timeout_ms=-1)` | Returns a `CanFrameRaw` or `nothing` on timeout and certain interrupted or closed reads. Use a finite timeout for bounded shutdown. |
+| `CANInterface.write(driver, canid, data; extended=true)` | Accepts an eight-byte tuple or up to eight bytes in a vector. Supply a raw ID without Linux flag bits. |
+| `CANInterface.set_filters!` | Installs an array of `CanFilter` values. |
+| `CANInterface.set_recv_own_msgs!` | Controls whether the socket receives its own transmissions. |
+| `isopen(driver)` and `CANInterface.close(driver)` | Query driver state and retire the descriptor. Closing is idempotent. |
+
+## Raw frame checks
+
+Inspect `can_dlc` for payload length and `can_id` for flags. Extended identifiers use `CAN_EFF_FLAG` and `CAN_EFF_MASK`. Standard identifiers use `CAN_SFF_MASK`. A short frame must not be decoded as a complete eight-byte catalog message. A timeout supplies no new measurement.
+
+The [virtual gateway](SRTCANGateway.qmd) uses separate transmit and receive sockets. It requires an extended ID matching the expected frame and a data length of eight. See `src/socketcaninterface.jl`.
+
+## Read-only device inspection
+
+```bash
+ip -details link show dev vcan0
+ip -details link show dev vcan2
+```
+
+Both example channels must be UP and identified as kernel `vcan` devices. A name alone does not establish the device type. Stop if either check fails. Other driver tests may use different devices and require independent verification.
+
+## Offline verification
+
+```bash
+julia --project=IO/CAN/Drivers/CANInterface.jl -e 'using CANInterface'
+```

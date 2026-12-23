@@ -27,5 +27,3 @@ deps = ["Mmap", "Serialization"]
 path = "../../../SystemSimulator.jl"
 uuid = "c7bcbf84-9101-467e-8fba-73742d6023ba"
 version = "0.1.0"
-
-
