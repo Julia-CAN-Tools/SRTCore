@@ -1,4 +1,4 @@
-# Run with the SystemSimulator project after building deps/guard.c.
+# Run with the SystemSimulator project after running deps/build.jl.
 using SystemSimulator
 
 struct Probe <: AbstractSystem end
@@ -63,7 +63,7 @@ end
 registry = SignalRegistry((SignalGroup(:input,:source,["x"],["1"]),
                            SignalGroup(:output,:model,["y"],["1"]),
                            command_groups(:model,["gain"])...))
-profile_bus(LocalSignalBus(registry))
-profile_bus(SharedMemoryBus(registry))
+# Include staging for start, warmup and the timed requests.
+profile_bus(ControlBus(registry;capacity=10_002))
 timing(1)
 timing(200)

@@ -172,18 +172,17 @@ function process_request!(rt,req,k,t)
 end
 
 # Read every input into scratch first. Only commit a complete, valid set to the
-# model buffer. Offline lockstep checks step numbers; live scheduling uses age.
+# model buffer. Input age and skew determine whether a sample is usable.
 """
 Read all input bindings into scratch storage and commit only a complete valid set. Return a
-bus status; enforce expected step when supplied and maximum acquisition skew in nanoseconds.
+bus status and enforce the maximum acquisition skew in nanoseconds.
 """
-function gather!(rt,expected)
+function gather!(rt)
     lo,hi = typemax(UInt64),UInt64(0)
     for binding in rt.bindings
         result = read_snapshot!(binding.scratch,binding.reader)
         result.status in (SNAPSHOT_OK,UNCHANGED) || return result.status
         m = result.metadata
-        expected !== nothing && m.step != expected && return STALE
         lo,hi = min(lo,m.timestamp_ns),max(hi,m.timestamp_ns)
     end
     !isempty(rt.bindings) && hi-lo > rt.max_skew_ns && return STALE
@@ -198,9 +197,9 @@ Service one request, gather inputs, execute a healthy active model and publish o
 Return the input or publication status; failures publish invalid zero and model exceptions
 latch a fault. k is a logical step and t is seconds.
 """
-function tick!(rt::SimulationRuntime,k,t;expected=k,output_step=k,output_time=t,allow_missing=false)
+function tick!(rt::SimulationRuntime,k,t;allow_missing=false)
     service!(rt,k,t)
-    status = rt.active && !rt.inhibited[] && !rt.fault ? gather!(rt,expected) : INVALID
+    status = rt.active && !rt.inhibited[] && !rt.fault ? gather!(rt) : INVALID
     try
         # Only an active, healthy model can opt into a missing-input fallback.
         if allow_missing && rt.active && !rt.fault && !rt.inhibited[] &&
@@ -219,6 +218,6 @@ function tick!(rt::SimulationRuntime,k,t;expected=k,output_step=k,output_time=t,
     end
     rt.inhibited[] && (status = INVALID)
     status == SNAPSHOT_OK || fill!(rt.outputs,0)
-    result = publish!(rt.writer,rt.outputs,output_step,output_time;valid=status==SNAPSHOT_OK)
+    result = publish!(rt.writer,rt.outputs,k,t;valid=status==SNAPSHOT_OK)
     result == SNAPSHOT_OK ? status : result
 end

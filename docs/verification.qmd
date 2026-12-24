@@ -13,7 +13,7 @@ Each package has an independent Julia project. If dependencies are missing, acti
 julia --project=SystemSimulator.jl -e 'using Pkg; Pkg.instantiate()'
 ```
 
-The local signal bus uses Julia storage. The shared-memory backend requires little-endian 64-bit Linux, a C11 compiler and robust process-shared pthread mutexes. Build its native helper before running SIL, offline CAN or shared-memory tests.
+The local signal bus uses Julia storage. The shared-memory backend requires little-endian 64-bit Linux, a C11 compiler and robust process-shared pthread mutexes. Build the native helper before all simulation modes. Install C++17 for the peer test.
 
 ```bash
 julia SystemSimulator.jl/deps/build.jl
@@ -32,7 +32,7 @@ The script rebuilds the helper, compares the Typst guide excerpts with the imple
 | Bus conformance | Stable ordering, exclusive writers, valid age boundaries and preserved buffers on failed reads. |
 | Process faults | Incompatible attachments fail. Owner death invalidates the region. Worker failure triggers cleanup. |
 | Runtime | Parameter patches apply atomically or fail safely. Requests correlate with acknowledgements. |
-| Example parity | State and command arrays match direct simulation at equal steps. SIL matches local execution. |
+| Example parity | Initial states, command calculations, monotonic releases and finite traces pass in the configured modes. |
 | CAN loopback | Frame conversion honors limits and missing frames do not refresh data. |
 | History | The logger counts overwrites and reports incomplete output. |
 

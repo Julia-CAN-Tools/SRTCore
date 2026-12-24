@@ -36,7 +36,7 @@ Each request includes schema, session, increasing request ID, operation and inde
 
 A lost reply can leave the outcome unknown. Reconcile with owner state before issuing another command. A successful acknowledgement does not prove physical action.
 
-The example trace in [SystemSimulator.jl/src/Experiments](Experiments.qmd) enables only streaming. [SRTBonito](SRTBonito.qmd) can also connect to bidirectional V2 endpoints. The tests use ephemeral localhost ports.
+The example trace in [SRTExperiments.jl](Experiments.qmd) enables only streaming. [SRTBonito](SRTBonito.qmd) can also connect to bidirectional V2 endpoints. The tests use ephemeral localhost ports.
 
 ## Offline verification
 

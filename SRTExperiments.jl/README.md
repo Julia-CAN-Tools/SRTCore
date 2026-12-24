@@ -8,8 +8,14 @@ remain in the application packages.
 range semantics) or `:floor` (floor(duration/dt)+1 samples).
 `run_experiment` accepts an explicit clock, model factories, worker entry,
 registry, catalogs, command limits and `can_dt`. It supports MIL, SIL and
-in-memory offline CAN. Telemetry pairs state and command at each step;
-logging retains the full history in memory and writes after successful completion.
+in-memory offline CAN. Build the native helper before all modes and start Julia with
+`--threads=4`. Each successful controller release copies its actual input and
+command into one native trace record. The relay maintains observer history.
+A missing trace record fails the run. The logger drains history after success.
+The finite clock counts successful controller updates and `releases` records
+scheduler indices. Separate plant releases may repeat or skip commands.
+A SIL child receives startup configuration once and runs independently.
+Timeout is a wall-clock allowance added to the nominal trace duration.
 
 `gateway_routes` and `run_gateway!` require role mapping, catalogs and limits.
 `run_model!` accepts the application's runtime builder. Physical CAN and

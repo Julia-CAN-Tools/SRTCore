@@ -13,33 +13,33 @@ A **group** is a set of signals published together. The registry records the gro
 |---|---|---|
 | `plant_state` | Plant | Controller or state gateway |
 | `controller_command` | Drone controller or Acrobot excitation source | Plant or command gateway |
-| `reference` | Drone scenario source | Drone controller |
 | `plant_state_rx` | CAN gateway | Controller in a CAN configuration |
 | `controller_command_rx` | CAN gateway | Plant in a CAN configuration |
-| `trace` | Coordinator, in a separate local registry | Monitor and history reader |
+| `trace` | Controller recorder | Monitor and history reader |
 
 A successful read guarantees coherence for one group. A model with several inputs must also check that their logical steps agree or that their timestamps fall within the configured skew limit.
 
-## One sample in lockstep
+## Independent releases
 
-Let $x_k$ denote the state at logical step $k$, $r_k$ the reference and $u_k$ the command. The controller function $C$ and plant integration function $P$ satisfy
+The plant and controller use separate absolute monotonic deadlines. A model
+reads the newest complete input, checks its age and computes one fixed step.
+The same sample may remain valid for several releases. A faster writer can
+publish several times before the next read. The controller records the state
+it consumed and the command it computed. At 10 ms per update a 0.2 second
+trace contains 21 controller pairs. The plant integration count can differ.
 
-$$
-u_k = C(x_k,r_k), \qquad x_{k+1} = P(x_k,u_k,\Delta t).
-$$
-
-The coordinator waits for state $x_k$, then requires the corresponding command $u_k$. It records both in column $k+1$ of Julia's one-based sample matrix. Only after recording does the plant integrate forward. The last column contains a real command calculation and no subsequent integration.
-
-For a 0.2 s run at 0.01 s, the clock includes 0 and 0.2. That gives 21 state-command pairs and 20 integrations. An extra plant step would shift every state relative to the command used in the comparison.
-
-In SIL, the child receives trusted startup configuration on standard input. After attachment it waits for each state, executes its callback and publishes the command. The parent watches the child and enforces a deadline. The same ordering holds in MIL, where the coordinator calls both callbacks directly.
+Each writer exchanges an index with each critical reader and stages one
+record in a separate ring. The session relay publishes ordered history to
+a second mapping. The logger and monitor share this history. SIL places the
+controller in a Julia child. Live CAN uses separate model and gateway
+processes on each host. A C++ driver can bind another reader lane.
 
 ## Three clocks and counters
 
 | Field | Meaning | Typical error |
 |---|---|---|
 | `sequence` | Publication count within a group | Treating a repeated read as a new measurement. |
-| `step` and `simulation_time` | Logical step and simulated seconds | Using elapsed wall time to align a lockstep comparison. |
+| `step` and `simulation_time` | Logical step and simulated seconds | Assuming peer release indices match. |
 | `timestamp_ns` | Monotonic acquisition time on the host | Refreshing the timestamp while retransmitting an old value. |
 
 Age is checked on every snapshot read, even when the sequence is unchanged. A failed read leaves the destination intact. Its old values must never be interpreted as a newly authorized command.
@@ -49,11 +49,11 @@ Age is checked on every snapshot read, even when the sequence is unchanged. A fa
 CAN stands for Controller Area Network. Offline CAN and independent live deployments force signals through the frame codec. The command path mirrors the state path in the opposite direction.
 
 ```text
-plant_state        → encode → vcan2 or loopback → decode → plant_state_rx
-controller_command → encode → vcan0 or loopback → decode → controller_command_rx
+plant_state        → encode → vcan2  → decode → plant_state_rx
+controller_command → encode → vcan0  → decode → controller_command_rx
 ```
 
-[The gateway](packages/SRTCANGateway.qmd) publishes decoded data only after receiving a complete frame set. The live gateway polls independently of the model and attempts zero command on stale input or shutdown. Offline loopback preserves source timestamps; live receive timestamps are local acquisition time.
+[The gateway](packages/SRTCANGateway.qmd) publishes decoded data only after receiving a complete frame set. The live gateway polls independently of the model and attempts zero command on stale input or shutdown. Offline runs apply the frame codec in the model adapter; live receive timestamps are local acquisition time.
 
 ## Observation and control
 
@@ -63,4 +63,4 @@ A writable application can instead declare request and acknowledgement groups. O
 
 ## Failure boundaries
 
-An invalid input suppresses model execution for that tick. A model callback failure latches a fault. An unexpected step, worker exit or expired wait aborts lockstep. Loss of a process holding a shared mutex invalidates the session on the next lock attempt. Recreate a faulted experiment from known initial conditions. Never treat attachment to a region as authorization to actuate hardware.
+An invalid input suppresses model execution for that tick. A model callback failure latches a fault. A failed endpoint, timeout or trace gap aborts a finite run. Loss of a process holding a shared mutex invalidates the session on the next lock attempt. Recreate a faulted experiment from known initial conditions. Never treat attachment to a region as authorization to actuate hardware.

@@ -1,40 +1,24 @@
-# This finite, deterministic experiment is a codec regression test. Its
-# coordinator advances the models in a known order and uses in-memory frames.
-# Live HIL uses the independent processes in Deployment.jl instead.
-"""
-Run finite controller/plant steps through in-memory CAN encoding and decoding. Require
-settings.dt to equal explicit can_dt in seconds; return time, samples and zero lateness.
-Always attempt zero command and close the bus; no CAN device is opened.
-"""
-function offline_can(registry, clock, settings, make_plant, make_controller,
-                     state_frames, command_frames, limits; can_dt, telemetry=nothing)
-    settings.dt == can_dt || throw(ArgumentError("offline CAN timestep must match can_dt"))
-    bus = LocalSignalBus(SRTCANGateway.virtual_registry(registry))
-    try
-        states = SRTCANGateway.Route(bus, :plant_state, state_frames,
-                                     SRTCANGateway.Loopback(); max_age_ns=typemax(UInt64))
-        commands = SRTCANGateway.Route(bus, :controller_command, command_frames,
-                                       SRTCANGateway.Loopback(); limits, max_age_ns=typemax(UInt64))
-        try
-            controller = make_controller(bus, settings; source=:plant_state_rx)
-            plant = make_plant(bus, settings; source=:controller_command_rx)
-            nx, nu = length(states.decoded), length(commands.decoded)
-            samples = Matrix{Float64}(undef, nx + nu, length(clock))
-            for i in eachindex(clock)
-                k = i - 1
-                require_ok(SRTCANGateway.transfer!(states; enabled=true))
-                require_ok(controller(k, clock[i]))
-                require_ok(SRTCANGateway.transfer!(commands; enabled=true))
-                telemetry === nothing || telemetry(k, clock[i], states.decoded, commands.decoded)
-                copyto!(samples, k*(nx+nu)+1, states.decoded.values, 1, nx)
-                copyto!(samples, k*(nx+nu)+nx+1, commands.decoded.values, 1, nu)
-                i == lastindex(clock) || require_ok(plant(k, clock[i], clock[i+1]))
-            end
-            (; time=clock, samples, worst_lateness_ns=UInt64(0))
-        finally
-            require_ok(SRTCANGateway.zero!(commands))
-        end
-    finally
-        close!(bus)
+# The finite CAN mode exercises the same frame plans and codec as live routes.
+# Each producer owns its scratch buffers. No device or peer barrier is involved.
+struct EncodedModel{M,R} <: AbstractSystem
+    model::M
+    route::R
+end
+function encoded(model,group,catalog,limits)
+    input = SignalBuffer(group)
+    plans,low,high = SRTCANGateway.frame_plans(input,catalog,limits)
+    route = (;input,decoded=SignalBuffer(group),plans,low,high,device=SRTCANGateway.Loopback())
+    EncodedModel(model,route)
+end
+SystemSimulator.fallback_inputs!(m::EncodedModel,x) = fallback_inputs!(m.model,x)
+function SystemSimulator.control_step!(m::EncodedModel,x,y,p,dt)
+    r = m.route
+    control_step!(m.model,x,r.input,p,dt)
+    for i in eachindex(r.input.values)
+        isfinite(r.input[i]) || error("invalid CAN sample")
+        r.input[i] = clamp(r.input[i],r.low,r.high)
     end
+    require_ok(SRTCANGateway.send_frames!(r))
+    copyto!(y.values,r.decoded.values)
+    nothing
 end

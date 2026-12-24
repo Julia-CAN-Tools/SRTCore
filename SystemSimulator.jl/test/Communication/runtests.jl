@@ -71,18 +71,3 @@ end
         close!(bus)
     end
 end
-
-@testset "worker failure closes its region" begin
-    registry = SignalRegistry([SignalGroup(:plant_state,:plant,["x"],["m"]),
-                               SignalGroup(:controller_command,:model,["u"],["N"])])
-    path = Ref("")
-    function prepare(bus,settings)
-        path[] = bus.path
-        w = bind_writer(bus,:plant_state,:plant)
-        publish!(w,SignalBuffer(w),0,0.)
-        nothing
-    end
-    @test_throws ErrorException lockstep(registry,[0.],nothing,prepare,nothing,"exit(1)";
-                                         mode=:sil,timeout=10.)
-    @test !isempty(path[]) && !isfile(path[])
-end

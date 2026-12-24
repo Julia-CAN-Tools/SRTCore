@@ -1,13 +1,7 @@
-# Offline observations are paired at the deterministic experiment boundary.
-# The model runtime knows nothing about either service. The monitor polls
-# the trace group in its own task; the logger drains the completed history.
-"""
-Run an experiment with an optional paired-sample callback. Build time/state/command trace
-storage, optionally serve live telemetry and write CSV after success. Reject existing log
-paths; always close services and bus. Logging retains the full clock history.
-"""
-function with_telemetry(run, registry, clock, dt, logdir; logfile=nothing, monitor_port=0)
-    logfile === nothing && monitor_port == 0 && return run(nothing)
+"""Attach optional observers to the trace history produced by the native relay.
+Write a CSV only after successful completion. The caller owns the session."""
+function with_telemetry(run, bus, clock, dt, logdir; logfile=nothing, monitor_port=0)
+    logfile === nothing && monitor_port == 0 && return run()
     0 <= monitor_port <= 65535 || throw(ArgumentError("monitor port"))
     path = if logfile !== nothing
         basename(logfile) == logfile && endswith(logfile, ".csv") ||
@@ -17,18 +11,9 @@ function with_telemetry(run, registry, clock, dt, logdir; logfile=nothing, monit
         any(f -> ispath(f) || islink(f), (file, file*".index")) && error("log exists")
         file
     end
-    """
-    Resolve a named group and its stream on an available bus. Throw for an unavailable bus
-    or missing group.
-    """
-    lookup(name) = only(g for g in registry.groups if g.name == name)
-    x, u = lookup(:plant_state), lookup(:controller_command)
-    names, units = ["Time", x.names..., u.names...], ["s", x.units..., u.units...]
-    schema = SignalRegistry([SignalGroup(:trace, :coordinator, names, units)])
-    # Live display needs only the latest record; deferred CSV needs every clock sample.
-    bus = LocalSignalBus(schema; capacity=isnothing(path) ? 1 : length(clock))
-    writer, reader = bind_writer(bus, :trace, :coordinator), bind_reader(bus, :trace)
-    frame = SignalBuffer(writer)
+    trace = only(g for g in bus.registry.groups if g.name == :trace)
+    names,units = trace.names,trace.units
+    reader = bind_reader(bus,:trace)
     mon = nothing
     task = nothing
     stop = Threads.Atomic{Bool}(false)
@@ -41,12 +26,7 @@ function with_telemetry(run, registry, clock, dt, logdir; logfile=nothing, monit
             task = @async SRTMonitor.run_monitor!(mon, reader; stop=()->stop[],
                                                  period_ns=UInt64(period*1_000_000))
         end
-        result = run() do k, t, state, command
-            frame[1] = t
-            copyto!(frame.values, 2, state.values, 1, length(state))
-            copyto!(frame.values, 2+length(state), command.values, 1, length(command))
-            require_ok(publish!(writer, frame, k, t))
-        end
+        result = run()
         # Disk I/O begins only after successful model execution, outside the step callback.
         if path !== nothing
             report = SRTLogger.record_history!(bind_reader(bus,:trace), path, length(clock))
@@ -59,7 +39,6 @@ function with_telemetry(run, registry, clock, dt, logdir; logfile=nothing, monit
             isnothing(task) || wait(task)
         finally
             isnothing(mon) || SRTMonitor.close_monitor!(mon)
-            close!(bus)
         end
     end
 end

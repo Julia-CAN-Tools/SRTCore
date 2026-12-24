@@ -6,11 +6,11 @@ subtitle: "Run Julia models against a common signal bus, coordinate simulation t
 SRTCore provides the runtime and communication packages used by the sibling `DroneExample` and `AcrobotExample` repositories. The example projects own the model equations, controller laws, signal names and limits. The same model adapters can run in one process or exchange samples with another Julia process.
 
 <div class="flow" aria-label="One closed-loop sample">
-<div><strong>Plant state</strong><span>Publish state at step k</span></div>
+<div><strong>Plant state</strong><span>Publish state</span></div>
 <b aria-hidden="true">→</b>
-<div><strong>Controller</strong><span>Compute command k</span></div>
+<div><strong>Controller</strong><span>Use latest fresh state</span></div>
 <b aria-hidden="true">→</b>
-<div><strong>Plant update</strong><span>Advance to step k + 1</span></div>
+<div><strong>Plant update</strong><span>Apply latest fresh command</span></div>
 </div>
 
 The [architecture](architecture.qmd) explains who can write each group, when the plant advances and how failures propagate. The [verification guide](verification.qmd) lists build requirements, runnable checks and hardware boundaries.
@@ -19,8 +19,8 @@ The [architecture](architecture.qmd) explains who can write each group, when the
 
 | Mode | Process and data path | Use it to check |
 |---|---|---|
-| `:mil` | Model-in-the-loop. One Julia process and local storage. | Numerical behavior against the original model. |
-| `:sil` | Software-in-the-loop. A plant process and a child controller exchange shared snapshots. | Cross-process ordering, cleanup and numerical parity. |
+| `:mil` | Model-in-the-loop. Threads sharing native channels. | Numerical behavior against the original model. |
+| `:sil` | Software-in-the-loop. A plant process and a child controller exchange shared snapshots. | Process attachment, cleanup and valid control responses. |
 | `:offline_can` | Shared storage and in-memory CAN frame conversion. | Scaling, rounding, frame routing and safe commands without sockets. |
 | Independent deployment | One model and gateway per role, using a shared region. | Virtual or physical CAN on a prepared Linux host. |
 
@@ -33,7 +33,7 @@ The CAN configurations use a 10 ms step. The two direct MIL references default t
 | [SystemSimulator.jl/src/Signals](packages/Signals.qmd) | Define signal groups, bind endpoints, exchange snapshots and request changes. |
 | [SystemSimulator.jl/src/Communication](packages/Communication.qmd) | Map a session between processes and detect failures during publication. |
 | [SystemSimulator](packages/SystemSimulator.qmd) | Run a model tick and apply validated parameter changes. |
-| [SystemSimulator.jl/src/Experiments](packages/Experiments.qmd) | Coordinate time, workers, virtual routes and optional telemetry. |
+| [SRTExperiments.jl](packages/Experiments.qmd) | Coordinate time, workers, virtual routes and optional telemetry. |
 | [CANUtils](packages/CANUtils.qmd) | Describe signal fields and pack or extract payload bits. |
 | [J1939Parser](packages/J1939Parser.qmd) | Interpret identifiers and encode physical values using message catalogs. |
 | [CANInterface](packages/CANInterface.qmd) | Access Linux SocketCAN drivers and raw frames. |

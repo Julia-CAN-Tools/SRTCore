@@ -31,3 +31,8 @@ end
 registry = SignalRegistry([SignalGroup(:x,:plant,["x$i" for i=1:6],fill("1",6))])
 report(LocalSignalBus(registry))
 report(SharedMemoryBus(registry))
+
+# Reserve space for warmup and the whole measurement so every publication
+# includes the staging copy even without a concurrent telemetry consumer.
+pair_registry = SignalRegistry((registry.groups...,SignalGroup(:u,:controller,["u"],["1"])))
+report(ControlBus(pair_registry;capacity=100_001))

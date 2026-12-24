@@ -31,7 +31,7 @@ Imagine a cart one metre from the origin. A controller reads its position and co
 
 #check[*Scope.* All exercises run offline. No device, CAN interface or dashboard is required. Never connect an actuator for this tutorial. Passing the checks gives no authorization for physical testing.]
 
-*Prerequisites.* Basic functions, arrays and loops in Julia are enough. Use Julia 1.13 with this checkout. Start shell blocks in `SRTCore/SystemSimulator.jl` unless a block explicitly changes the working directory. Paths for code excerpts are relative to this directory. The cart needs only Julia. For the drone chapters, keep the matching DroneExample repository alongside SRTCore and instantiate its project. The shared exercises require little-endian 64-bit Linux, a C11 compiler named `cc` and robust process-shared pthread mutexes.
+*Prerequisites.* Basic functions, arrays and loops in Julia are enough. Use Julia 1.13 with this checkout. Start shell blocks in `SRTCore/SystemSimulator.jl` unless a block explicitly changes the working directory. Paths for code excerpts are relative to this directory. Build the native library before either cart run. The interoperability test also needs a C++17 compiler. For the drone chapters, keep the matching DroneExample repository alongside SRTCore and instantiate its project. The shared exercises require little-endian 64-bit Linux, a C11 compiler named `cc` and robust process-shared pthread mutexes.
 
 #next()
 #outline(title: [Reading map], depth: 1)
@@ -49,7 +49,7 @@ Before starting the cart, establish which part of the framework is responsible f
   block(fill: rgb("#eff5f6"), inset: 10pt)[*Local bus* \ Ordinary Julia memory],
   block(fill: rgb("#eff5f6"), inset: 10pt)[*Shared memory* \ Local machine, multiple processes],
   grid.cell(colspan: 2, block(width: 100%, fill: rgb("#eff5f6"), inset: 10pt)[*Independent services* \ CAN gateway • logger • TCP monitor])),
-  caption: [Responsibilities are separate even when a deterministic experiment runs several components in one process.])
+  caption: [Responsibilities are separate even when an experiment runs several components in one process.])
 
 SystemSimulator is one Julia module. Each source directory contains files that serve a particular purpose, and the main module includes them in dependency order. The signal and communication functions provide storage before the runtime constructs any bindings. Model interfaces precede the runtime, and the experiment coordinator uses those definitions. The application calls the top-level API using `using SystemSimulator`.
 
@@ -59,35 +59,23 @@ SystemSimulator is one Julia module. Each source directory contains files that s
  [Communication/], [How can independent processes reach the same bytes?],
  [Interfaces/ and Lifecycle/], [What may a model do, and is execution authorized?],
  [Runtime/], [How does one model execute safely at a boundary?],
- [Experiments/], [How does an offline experiment coordinate model steps and workers?])
+ [SRTExperiments.jl], [How does a finite run collect pairs from independent models?])
 
-A runtime can execute a plant or controller without knowing its peer's identity or transport. A deterministic experiment coordinator can deliberately wait for both sides to reach the same logical step. During independent deployment, each process uses the runtime loop and communicates through the bus. No live coordinator needs to invoke both model ticks. Whenever a loop appears in the source, ask whether it schedules a model, performs an I/O service, or orchestrates a finite experiment.
+A runtime can execute a plant or controller without knowing its peer's identity or transport. During independent deployment, each process uses the runtime loop and communicates through the bus. No live coordinator needs to invoke both model ticks. Whenever a loop appears in the source, ask whether it schedules a model, performs an I/O service, or orchestrates a finite experiment.
 
 #next()
-= Predict the answer and run it
-Let $x$ be position in metres. Choose velocity $v = -2 x$ in metres per second. The gain has units of inverse seconds. A positive position produces a negative velocity. Holding that velocity for $h$ seconds moves the cart by $h v$. Substituting the controller law gives
-$ x_(k+1) = x_k + h v_k = (1 - 2h) x_k. $
-For $h = 0.1$ the multiplier is 0.8. Four advances leave $0.8^4 = 0.4096$ metres. This prediction lets us catch a sign error, a wrong interval or an extra step independently of either implementation.
+= Predict the motion and run the cart
+The controller requests velocity $v = -2 x$. The minus sign steers the cart toward zero. Starting at $x=1$ metre gives $v=-2$ metres per second. Over one 20 ms plant step, holding that command moves the cart to $1 - 2 times 0.02 = 0.96$ metres. If the controller has yet to run again, a second plant step using the same command gives $0.92$ metres. A newly computed command might instead give $0.9216$ metres. Both results are consistent with the equations. The release order determines which command was available.
 
-#source("Shell · first run")
-```bash
-julia --project=. tutorials/first-loop/loop.jl
-```
-The project flag tells Julia where to find the package. Read the displayed matrix down a column to pair the measurement with the decision based on it. Read across to follow a variable through time.
-
-#table(columns: 6, inset: 6pt, stroke: .4pt + sea,
-  [*Time (s)*], [0], [0.1], [0.2], [0.3], [0.4],
-  [*Position*], [1], [0.8], [0.64], [0.512], [0.4096],
-  [*Velocity*], [−2], [−1.6], [−1.28], [−1.024], [−0.8192])
-The last command is meaningful even though the clock ends before it can be used. The first and last times both count. Five samples require four integrations, where integration means updating position from velocity over an interval.
-
-#source("Shell · build the native lock helper and compare processes")
+#source("Shell · from SystemSimulator.jl")
 ```bash
 julia deps/build.jl
-julia --project=. tutorials/first-loop/loop.jl --sil
+julia --threads=4 --project=. tutorials/first-loop/loop.jl --sil
 ```
-The build compiles `deps/guard.c` into `deps/libguard.so`. Rebuild after changing the C source and restart Julia processes before using the new library. The second command checks exact equality between runs and prints the local matrix once. An assertion failure stops the script.
-#check[*Try a prediction.* At a half-second interval the first command takes the cart exactly to zero. At one second the sign alternates forever. Changing the time step changes the model's behavior even in a perfectly synchronized simulation.]
+
+The program runs a local controller and then a separate Julia controller. Expect two final positions closer to the origin than the initial position. Each run verifies 25 successful commands against their actual inputs. Elapsed wall time includes compilation and startup. Comparing two final positions for exact equality would mistake scheduler timing for a numerical invariant.
+
+#check[*Predict a failure.* If the controller never publishes, the plant holds still with zero velocity. The count or position assertion must then fail. The timeout prevents an endless wait.]
 
 #next()
 = Define who owns each value <signal-contract>
@@ -103,7 +91,7 @@ const registry = SignalRegistry([
 ])
 ```
 
-The group name is the address, the next symbol identifies the permitted writer, and the two lists pair field names with units. The coordinator expects these two group names. A field name does not convert units. Sending centimetres here would multiply the apparent distance by 100.
+The group name is the address, the next symbol identifies the permitted writer, and the two lists pair field names with units. The two runtime constructors use these group names. A field name does not convert units. Sending centimetres here would multiply the apparent distance by 100.
 
 The constructor below makes a group into an ordered, immutable description. Julia's inner constructor uses `new` only after validating the inputs.
 #source("src/Signals/Signals.jl")
@@ -113,6 +101,10 @@ struct SignalGroup
     owner::Symbol
     names::Tuple
     units::Tuple
+    """
+    Construct an owned, ordered signal group with matching nonempty names and units. Reject
+    duplicate names, empty fields and embedded NUL characters.
+    """
     function SignalGroup(name::Symbol, owner::Symbol, names, units)
         length(names) == length(units) > 0 || throw(ArgumentError("group dimensions"))
         allunique(names) || throw(ArgumentError("duplicate signal"))
@@ -139,6 +131,10 @@ The registry computes an identifier from the contract. Both sides can calculate 
 struct SignalRegistry
     groups::Tuple
     schema_id::UInt64
+    """
+    Validate unique nonempty groups and compute a deterministic schema ID from their ordered
+    names, owners and units.
+    """
     function SignalRegistry(groups)
         gs = Tuple(groups)
         !isempty(gs) && allunique(g.name for g in gs) ||
@@ -195,6 +191,8 @@ mutable struct SignalBuffer
 end
 ```
 
+The following local and history bindings use a guard. The critical control channels use exclusive slots, as the cart implementation below shows.
+
 A *binding* is the handle obtained when a participant chooses a group. At setup, resolve the name once, check authority, and claim its first storage word. Two tasks could both see an empty claim unless the check and write take place under the same guard. A guard permits one participant at a time to enter this section.
 #source("src/Signals/Signals.jl")
 ```julia
@@ -249,6 +247,10 @@ struct Writer{B,S} <: AbstractSignalWriter
     stream::S
     schema::SignalSchema
 end
+"""
+Allocate zeroed Float64 signal storage using the supplied schema, names, group or bus
+handle. The schema fixes slot ordering.
+"""
 SignalBuffer(h::Union{Reader,Writer}) = SignalBuffer(h.schema)
 ```
 
@@ -282,14 +284,16 @@ The lookup finds the group descriptor and the stream at the same index. It also 
   grid.cell(colspan: 3, block(width: 100%, inset: 10pt, fill: rgb("#d9eee9"))[One shared stream \ Mutex • writer claim • sequence • retained records])),
   caption: [The buffers and reader cursors belong to their participants. The record storage belongs to the stream.])
 
-Imagine the plant has just published position 0.8 and immediately changes its working vector during the next integration. Previously published bytes are unaffected because publication copied the value into a record. A controller can release the guard after copying its input, then compute at its own pace. It never receives a pointer into a mutable live model object.
+Imagine the plant has just published position 0.8 and immediately changes its working vector during the next integration. Previously published bytes are unaffected because publication copied the value into a record. A controller computes at its own pace after copying a complete snapshot from its private slot. It never receives a pointer into a mutable live model object.
 
 A logger creates another reader for the same group. Sharing the model's reader would advance the model's cursor and could make subsequent logic see an unchanged sample unexpectedly. Creating an independent binding avoids this interference.
 
 The runtime creates these handles in its constructor. Setup can afford to allocate a dictionary and discover positions. The repeated execution path operates on the preallocated arrays. Keep that pattern when adding another system or service.
 
 #next()
-= Publish one coherent sample
+= Publish one coherent history sample
+The next sections follow the observer history path. A separate native channel supplies each critical reader. We will trace that path after building the models.
+
 A ring buffer reuses a fixed number of slots. Sequence numbers begin at one. Subtract one, take the remainder after dividing by capacity, then multiply by record length. Add the two stream header words and the base. With capacity two, sequences 1 and 3 use the same slot.
 
 #figure(table(columns: (1fr,1.4fr,1fr,1fr,1fr), stroke: .4pt + sea, inset: 6pt,
@@ -307,6 +311,7 @@ A publication first checks buffer layout, time, bus state and lock acquisition. 
         for j in 1:s.width
             a[i+3+j] = reinterpret(UInt64,buf.values[j])
         end
+        # Readers may observe the new sequence only after every payload word is stored.
         commit_sequence!(s,seq+1)
         return SNAPSHOT_OK
     finally
@@ -335,6 +340,7 @@ A reader maintains a private cursor, the sequence it consumed. A dashboard wants
         m = SnapshotMetadata(r.bus.session,seq,a[i],a[i+1],reinterpret(Float64,a[i+2]),a[i+3]==1)
         clock = isnothing(now) ? monotonic_ns() : UInt64(now)
         lost = history ? seq-r.cursor-1 : UInt64(0)
+        # Consume invalid history too, so a logger cannot stall forever on one bad record.
         history && (r.cursor = seq)
         (!m.valid || m.timestamp_ns > clock) && return SnapshotResult(INVALID,m,lost)
         if !history
@@ -381,7 +387,7 @@ A reader retains its received values in private memory. If it copied sequence fo
 #next()
 == Respond to each read status
 
-The table explains the outcomes of `read_snapshot!` and the cases an application considers when choosing whether to call its model. In lockstep a missing required step can cause the experiment to wait until the configured timeout. In independent execution the runtime examines the latest record at every release. It can use unchanged data if the record remains young enough and belongs to that reader's buffer, or invoke the model's explicitly defined fallback.
+The table explains the outcomes of `read_snapshot!` and the cases an application considers when choosing whether to call its model. In independent execution the runtime examines the latest record at every release. It can use unchanged data if the record remains young enough and belongs to that reader's buffer, or invoke the model's explicitly defined fallback.
 
 #table(columns: (1.45fr, 2.3fr, 2.4fr), stroke: .4pt + sea, inset: 6pt,
  [*Read result*], [*Meaning*], [*Typical response*],
@@ -399,8 +405,9 @@ The table explains the outcomes of `read_snapshot!` and the cases an application
 #check[*Capacity design.* At 100 publications per second a capacity of 1024 retains approximately 10.24 seconds. If a logger is paused for 12 seconds, it cannot recover overwritten records unless they were stored elsewhere. Capacity determines a bounded recovery window; the bus is temporary storage.]
 
 #next()
-= Write a controller and start it
-The model interface separates your equation from its scheduling. A Julia method specialized on a subtype tells the runtime which implementation to call. The exclamation mark is a convention for functions that mutate an argument.
+= Implement the two models
+The controller has no internal state. Its first input slot is the measured position. Its output is a velocity that the plant will hold until another acceptable value arrives.
+
 #source("tutorials/first-loop/loop.jl")
 ```julia
 struct Feedback <: AbstractSystem end
@@ -408,77 +415,51 @@ function SystemSimulator.control_step!(::Feedback, x, v, p, dt)
     v[1] = -2 * x[1]
     nothing
 end
-
-function make_controller(bus, dt)
-    rt = SimulationRuntime(Feedback(), bus, :controller,
-                           (:plant_state,), :controller_command, dt)
-    start = Request(bus.session, :controller, 1, :start)
-    @assert submit!(rt, start) == :pending
-    (k, t) -> tick!(rt, k, t)
-end
 ```
 
-Here the model needs no internal state. The input and output are buffers, `p` carries optional parameters and `dt` is the nominal sample period. Overwrite every output each time. The function returns no numerical result because the runtime already owns the output buffer.
+The plant stores position between calls. At startup it has no command. A simulated stationary cart can safely use zero velocity for missing input. The fallback also applies when an old command exceeds the permitted age.
 
-The factory runs once per controller. The comma in `(:plant_state,)` makes a one-element tuple. The constructor flattens input groups in tuple order, rejects duplicate field names and prepares scratch space. These lines build an index mapping from each reader to the combined input.
-#source("src/Runtime/SimulationRuntime.jl")
-```julia
-    for r in readers
-        append!(names,r.schema.names)
-    end
-    allunique(names) || throw(ArgumentError("conflicting input slots"))
-    inputs = SignalBuffer(names)
-    bindings = map(readers) do r
-        InputBinding(r,SignalBuffer(r),compute_index_pairs(r.schema,inputs.schema,r.schema.names))
-    end
-    params = SignalBuffer(parameter_names(system))
-    initialize_parameters!(system,params)
-    pw = isnothing(parameter_group) ? nothing : bind_writer(bus,parameter_group,target)
-    w = bind_writer(bus,output,target)
-```
-
-A pair says “copy source slot i into destination slot j”. This allows an unchanged group to retain its own last good sample even if another group failed on the preceding tick. Parameter initialization precedes the final `bind!` hook, where a larger model can cache its own positions. The cart uses fixed slot 1.
-
-The controller starts inactive. Its request uses this bus's session, the target owner and a positive request ID. Pending means accepted into a queue. At the next tick the owner processes it. The returned function captures the runtime so every call uses the same state.
-#check[*Exercise.* Omit the submission in a scratch copy. The first tick returns `INVALID`, and the coordinator stops. No controller output is authorized merely because construction succeeded.]
-
-#next()
-= Implement the plant
-A loop needs an initial condition. If both participants wait for an input before producing anything, each waits forever. The plant publishes its initial position during setup, before the controller is asked for a command.
 #source("tutorials/first-loop/loop.jl")
 ```julia
-function make_plant(bus, dt)
-    state = bind_writer(bus, :plant_state, :plant)
-    command = bind_reader(bus, :controller_command)
-    x, v = SignalBuffer(state), SignalBuffer(command)
-    x[1] = 1.0
-    require_ok(publish!(state, x, 0, 0.0))
-    function advance(k, t, next)
-        result = read_snapshot!(v, command)
-        require_ok(result.status)
-        @assert result.metadata.step == k
-        x[1] += (next - t) * v[1]
-        publish!(state, x, k + 1, next)
-    end
+mutable struct Cart <: AbstractSystem
+    position::Float64
+end
+function SystemSimulator.fallback_inputs!(::Cart, v)
+    v[1] = 0.0
+    true
+end
+function SystemSimulator.control_step!(cart::Cart, v, x, p, dt)
+    cart.position += dt * v[1]
+    x[1] = cart.position
+    nothing
 end
 ```
 
-The plant is a callback written directly against the bus. It demonstrates the minimum contract for a factory without introducing a second runtime. The function returned by `make_plant` remembers two bindings and two buffers. Each invocation reads a fresh command, verifies its logical step and integrates for exactly the interval supplied by the coordinator.
+The addition implements $x_(k+1) = x_k + Delta t v$. Each successful step copies the new position into the output buffer. Changing the model field alone would leave the controller reading an old value.
 
-At step zero, the command is −2 m/s. The first invocation multiplies it by 0.1 s, adds the resulting −0.2 m to the old position and publishes 0.8 m with step one and time 0.1. Labeling this publication zero would cause the next wait to fail. The last expression returns the publication status to the coordinator.
+The runtime factory binds both directions before scheduling and requests activation. Its 100 ms age limit is five nominal periods. A slow reader can reuse a value while it remains fresh.
 
-*Why can two participants read the command?* The coordinator first records it, then the plant consumes it. They have independent cursors. A read leaves the shared record in place. At capacity one the next command could overwrite it, but the next state is produced only after this read. This ordering makes a single slot sufficient for the cart.
+#source("tutorials/first-loop/loop.jl")
+```julia
+function started(model, bus, owner, input, output)
+    rt = SimulationRuntime(model, bus, owner, (input,), output, 0.02;
+                           max_age_ns=100_000_000)
+    start = Request(bus.session, owner, 1, :start)
+    @assert submit!(rt, start) == :pending
+    rt
+end
+```
 
-#check[*Extend the plant.* For acceleration input, keep a second state variable for velocity. Under constant acceleration $a$ over $h$, update position by $v h + a h^2 / 2$ using the old velocity, then add $a h$ to velocity. Change the command unit, controller law and expected trajectory together. Test one step by hand before enabling a worker.]
+The request belongs to this session and owner. A pending result means the request entered the queue. Only the next tick can apply it. That distinction matters when we look at failure handling.
 
 #next()
 = Follow a tick through failure
-A tick is one attempt to execute the model. The owner services at most one queued change first. For each input, `gather!` reads into scratch, permits fresh or unchanged data, and normally requires the expected step. It compares the newest and oldest acquisition timestamps across groups before copying any group into the combined input.
+A tick is one attempt to execute the model. The owner services at most one queued change first. For each input, `gather!` reads into scratch, and accepts new or unchanged data within the age limit. It compares the newest and oldest acquisition timestamps across groups before copying any group into the combined input.
 #source("src/Runtime/SimulationRuntime.jl")
 ```julia
-function tick!(rt::SimulationRuntime,k,t;expected=k,output_step=k,output_time=t,allow_missing=false)
+function tick!(rt::SimulationRuntime,k,t;allow_missing=false)
     service!(rt,k,t)
-    status = rt.active && !rt.inhibited[] && !rt.fault ? gather!(rt,expected) : INVALID
+    status = rt.active && !rt.inhibited[] && !rt.fault ? gather!(rt) : INVALID
     try
         # Only an active, healthy model can opt into a missing-input fallback.
         if allow_missing && rt.active && !rt.fault && !rt.inhibited[] &&
@@ -497,16 +478,16 @@ function tick!(rt::SimulationRuntime,k,t;expected=k,output_step=k,output_time=t,
     end
     rt.inhibited[] && (status = INVALID)
     status == SNAPSHOT_OK || fill!(rt.outputs,0)
-    result = publish!(rt.writer,rt.outputs,output_step,output_time;valid=status==SNAPSHOT_OK)
+    result = publish!(rt.writer,rt.outputs,k,t;valid=status==SNAPSHOT_OK)
     result == SNAPSHOT_OK ? status : result
 end
 ```
 
-A skew limit bounds how far apart inputs were acquired. Two readings can both be young enough yet too far apart to describe the same situation. In free-running code, `expected=nothing` disables the step comparison. Configure explicit age and skew limits there. The defaults are effectively unlimited.
+A skew limit bounds how far apart inputs were acquired. Two readings can both be young enough yet too far apart to describe the same situation. Configure explicit age and skew limits. The defaults are effectively unlimited.
 
 An invalid input normally suppresses one execution. Free-running simulated plants may explicitly opt into safe replacement inputs through `fallback_inputs!`. The controller keeps the default invalid-zero behavior. A throwing callback or a nonfinite output latches a fault and deactivates the model. An independent inhibit flag is checked again after computation. The output is cleared and marked invalid on failure. If publication itself fails, its error takes precedence. A consumer still needs a timeout because a failed publication may leave the old record in storage.
 
-#check[*Design check.* The cart controller publishes at step $k$. A plant implemented with the same runtime would read command $k$ and pass `output_step=k+1` and `output_time=next`. Setting the expected input step to $k+1$ would make it wait for a future command.]
+#check[*Design check.* A command from an earlier release can still be fresh. A repeated read must keep the original timestamp so that a stalled producer cannot extend the command lifetime.]
 
 #next()
 == Connect the input and output contracts to a model tick
@@ -517,13 +498,12 @@ The gather operation illustrates how multiple groups become a coherent set of mo
 
 #source("src/Runtime/SimulationRuntime.jl")
 ```julia
-function gather!(rt,expected)
+function gather!(rt)
     lo,hi = typemax(UInt64),UInt64(0)
     for binding in rt.bindings
         result = read_snapshot!(binding.scratch,binding.reader)
         result.status in (SNAPSHOT_OK,UNCHANGED) || return result.status
         m = result.metadata
-        expected !== nothing && m.step != expected && return STALE
         lo,hi = min(lo,m.timestamp_ns),max(hi,m.timestamp_ns)
     end
     !isempty(rt.bindings) && hi-lo > rt.max_skew_ns && return STALE
@@ -536,7 +516,7 @@ end
 
 The first loop reads each group into its own scratch buffer. A successful read copies values and metadata. An unchanged read retains the values already held in that binding's buffer. The age check is performed on every read, so unchanged data is never automatically considered indefinitely usable.
 
-If the caller supplies an exact expected step, the function rejects a record from a different step. This implements the deterministic barrier. The minimum and maximum acquisition timestamps indicate how far apart the input groups were obtained. They allow an application to reject measurements whose time difference is too large even when each lies within its own age bound.
+The minimum and maximum acquisition timestamps indicate how far apart the input groups were obtained. They allow an application to reject measurements whose time difference is too large even when each lies within its own age bound.
 
 Only after the first loop accepts all groups does the second loop copy each precomputed set of field pairs into the combined input. For instance, a drone controller may read a six-value state group and a two-value reference group. It gathers eight ordered values. The mapping between source positions and combined positions is calculated once, at construction. The control law reads those positions directly.
 
@@ -547,67 +527,112 @@ Output publication is separate from calculation. A model may compute successfull
 #check[*Trace one tick.* Begin with the controller inactive, submit a start request, and publish a valid position. The next tick processes the start, gathers the position, computes a velocity and publishes it. Now inhibit the runtime before another tick. That invocation attempts to publish an invalid zero, regardless of the input. The consumer's safety decision depends on the invalid flag and freshness limit as well as the zero value.]
 
 #next()
-= Coordinate the clock
-The controller and plant each know only their own piece of a sample. *Lockstep* means neither can move past an exchange until the required result is available. The outer program supplies the clock and two factories. Its last argument is Julia code for starting the worker.
-#source("tutorials/first-loop/loop.jl")
-```julia
-function experiment(mode)
-    dt = 0.1
-    clock = collect(0:dt:0.4)
-    entry = "include(" * repr(@__FILE__) * "); worker(make_controller)"
-    result = lockstep(registry, clock, dt, make_plant, make_controller,
-                      entry; mode)
-    @assert result.samples[1, :] ≈ 0.8 .^ (0:4)
-    @assert result.samples[2, :] ≈ -2 .* result.samples[1, :]
-    result.samples
-end
+= Exchange the latest value without waiting
+Every critical reader owns a *triple buffer*, three complete records with mutually exclusive roles. The writer fills its private back slot, the reader copies from its private front slot, and an atomic exchange hands off ownership through a middle slot. Atomic means another participant cannot observe half an index change. All three slots reside in mapped memory. Only their indices cross the ownership boundary.
 
-if abspath(PROGRAM_FILE) == @__FILE__
-    local_run = experiment(:mil)
-    if "--sil" in ARGS
-        @assert experiment(:sil) == local_run
-    end
-    display(local_run)
-end
+#figure(table(columns:(2fr,1fr,1fr,1fr),inset:7pt,stroke:.4pt+sea,
+ [*Action*],[*Front*],[*Middle*],[*Back*],
+ [Start],[0],[1],[2],
+ [Publish A],[0],[2 • A],[1],
+ [Publish B],[0],[1 • B],[2],
+ [Read B],[1 • B],[0],[2]),
+ caption:[A slow reader skips A. Slot zero remains private until the reader releases it.])
+
+The writer repeats the following exchange for each configured reader. The dirty bit indicates a new publication. The low two bits encode the index. Release ordering makes the completed record visible before ownership transfers. Acquire ordering protects the slot returned for reuse.
+
+#source("deps/srt_ipc.c")
+```c
+    for (size_t i=0;i<c->readers;i++) {
+        lane *l=&c->lanes[i];
+        if (l->back>2) return SRT_INVALID;
+        store_frame(c->frames+(3*i+l->back)*c->stride,&m,x,c->width);
+        /* Release the completed slot and acquire the returned spare.
+           Only this producer can mark the middle slot dirty. */
+        l->back=atomic_exchange_explicit(&l->middle,l->back|DIRTY,memory_order_acq_rel)&3;
+    }
 ```
 
-The assertions use approximate equality for the mathematical prediction because binary arithmetic rounds. The two executions of the same operations should agree exactly here. The program-file check prevents a child that includes the file from recursively starting another experiment.
+On the other side the native reader exchanges its old front slot only when a publication is pending. It reads metadata from the slot it owns. The writer cannot take that slot until the reader's next exchange.
 
-Inside `lockstep`, the parent chooses a local or shared bus and creates the plant first. After allocating the sample matrix it enters this loop.
-#source("src/Experiments/Experiments.jl")
-```julia
-        control = mode == :mil ? make_controller(bus,settings) : nothing
-        for i in eachindex(clock)
-            k = i-1
-            await_step!(x,state,k,timeout)
-            isnothing(control) || require_ok(control(k,clock[i]))
-            await_step!(u,command,k,timeout,child)
-            observe!(telemetry,k,clock[i],x,u)
-            copyto!(samples,(i-1)*size(samples,1)+1,x.values,1,length(x))
-            copyto!(samples,(i-1)*size(samples,1)+1+length(x),u.values,1,length(u))
-            i == lastindex(clock) || require_ok(plant(k,clock[i],clock[i+1]))
-        end
+#source("deps/srt_ipc.c")
+```c
+    lane *l=&c->lanes[c->index];
+    if (l->middle & DIRTY)
+        c->front=atomic_exchange_explicit(&l->middle,c->front,memory_order_acq_rel)&3;
+    if (c->front>2) return SRT_INVALID;
+    char *src=c->frames+(3*c->index+c->front)*c->stride;
+    memcpy(m,src,sizeof *m);
+    if (!m->sequence) return SRT_EMPTY;
+    if (now==UINT64_MAX) now=srt_now_ns();
 ```
 
-Julia stores columns consecutively. The first copy writes the state at the start of column $i$, the second writes the command just below it. The recording point precedes the advance. When the local controller is absent, the child provides the command instead. No sleep sets simulation time. A long compilation can delay completion without changing the 0.1 s interval.
+An unchanged value can still become stale because the acquisition timestamp stays fixed. A second consumer needs its own lane. Sharing the same index would let one consumer release a slot while another is still copying it.
 
 #next()
-= Understand shared memory
+== Stage history for the relay
+A *single-producer, single-consumer ring* has exactly one writer advancing its head and one relay advancing its tail. The producer stores the same metadata and payload it gave the control reader. This happens after publication to all critical lanes.
+
+#source("deps/srt_ipc.c")
+```c
+    size_t head=c->h->head, tail=c->h->tail;
+    if (head>=c->slots || tail>=c->slots) return SRT_INVALID;
+    size_t next=(head+1)%c->slots;
+    if (next==tail || (valid && (next+1)%c->slots==tail)) {
+        c->h->dropped++;
+    } else {
+        store_frame(c->ring+head*c->stride,&m,x,c->width);
+        atomic_store_explicit(&c->h->head,next,memory_order_release);
+    }
+```
+
+One unused slot distinguishes full and empty. Another reserves room for an invalidation when ordinary traffic fills staging. A full ring loses a telemetry sample and increments the drop count. The next control publication can still proceed. A relay that encounters a busy history mutex retries the same tail before consuming a later record.
+
+The cart wires two periodic workers and a telemetry relay together. In the split case the second worker supervises a separate controller process. The predicate checks the common deadline. Either endpoint finishing asks the other to stop.
+
+#source("tutorials/first-loop/loop.jl")
+```julia
+function experiment(split)
+    bus = ControlBus(registry)
+    try
+        cart = Cart(1.0)
+        plant = started(cart, bus, :plant, :controller_command, :plant_state)
+        deadline = monotonic_ns() + 30_000_000_000
+        entry = "include(" * repr(@__FILE__) * "); child()"
+        function controller(done)
+            split || return feedback(bus, done)
+            SystemSimulator.run_endpoint(entry, (bus.path, bus.session), done)
+        end
+        stats = run_control_workers!(bus, done -> SystemSimulator.run!(plant; stop=done),
+                                     controller; stop=() -> monotonic_ns() > deadline)
+        require_ok(stats.telemetry)
+        @assert !plant.fault && abs(cart.position) < 1
+        @assert all(iszero, stats.dropped)
+        println("Final position (m) = ", cart.position)
+    finally
+        close!(bus)
+    end
+end
+```
+
+The result reports telemetry status and drops. The owner closes the mappings even on a failed assertion. Next we examine the separate file containing observer history.
+
+#next()
+= Understand shared history memory
 Two Julia processes have separate address spaces. Each can have a vector at the same numerical address containing different data. Sending a pointer to the second process would tell it where to look in its own address space. The first process's Julia objects also depend on a garbage collector the second process cannot see.
 
 A *mapping* asks the operating system to associate a range of addresses with bytes in a file. Two shared mappings of the same file can refer to the same underlying pages of memory at different virtual addresses. Both programs use their own array object to reach the same bytes. No per-step file open, text formatting or deserialization is required.
 
 #figure(grid(columns: (1fr,1fr), gutter: 9pt,
-  block(fill: rgb("#eff5f6"), inset: 9pt)[*Parent* \ Plant, private x and v \ Local array view ↓],
-  block(fill: rgb("#eff5f6"), inset: 9pt)[*Child* \ Controller, private buffers \ Local array view ↓],
+  block(fill: rgb("#eff5f6"), inset: 9pt)[*Relay* \ Staged samples \ Local array view ↓],
+  block(fill: rgb("#eff5f6"), inset: 9pt)[*Logger* \ Private read buffer \ Local array view ↓],
   grid.cell(colspan: 2, block(width: 100%, inset: 10pt, fill: rgb("#d9eee9"))[Shared file pages \ Header + descriptors + guarded state and command streams])),
   caption: [Only the fixed-format words cross the process boundary.])
 
 A mapping solves *visibility*. It does not make a whole sample appear in a single operation. Imagine one writer replacing position and velocity while another process reads them. A new position paired with the old velocity is a plausible but impossible state. A mutex, a lock shared by readers and writers, makes each copy indivisible to other cooperating participants.
 
-Use offsets in words relative to the start of the mapping. Each process computes where those offsets land locally. Keep object references, functions, dictionaries and private cursors outside the file. The controller sees its own registry and recomputes the same layout.
+Use offsets in words relative to the start of the mapping. Each process computes where those offsets land locally. Keep object references, functions, dictionaries and private cursors outside the file. The logger sees its own registry and recomputes the same layout.
 
-#check[*Where copies remain.* The plant copies its private buffer into shared storage. The controller copies a validated record into scratch space, releases the lock, then calculates. Holding the lock during model execution would stall every other reader of that group.]
+#check[*Where copies remain.* The plant copies its private buffer into shared storage. The controller copies a validated record into scratch space, retains its private slot, then calculates. Holding the lock during model execution would stall every other reader of that group.]
 
 #next()
 = Lay out the file by hand <memory-layout>
@@ -708,6 +733,7 @@ The creation result is checked before any stream becomes ready. For the single r
 void set_ready(_Atomic uint64_t *flag, uint64_t value) {
     atomic_store_explicit(flag, value, memory_order_release);
 }
+/** Acquire-load readiness so subsequent reads see the published data. */
 uint64_t ready(_Atomic uint64_t *flag) {
     return atomic_load_explicit(flag, memory_order_acquire);
 }
@@ -720,6 +746,10 @@ function commit_sequence!(s::Stream{Guard},seq)
     a = s.words
     GC.@preserve a set_ready(pointer(a,s.base+1),seq)
 end
+"""
+Return a readiness hint for a reader. The shared-memory specialization compares the
+committed sequence; a true hint never replaces guarded reading.
+"""
 function has_update(r::Reader{SharedMemoryBus})
     a = r.stream.words
     seq = GC.@preserve a ready(pointer(a,r.stream.base+1))
@@ -772,72 +802,41 @@ end
 #check[*Fault drill.* The communication tests terminate a disposable Julia child while it owns the guard. The next read and bus status must both indicate disconnection. Use the supplied test on a fresh offline session only.]
 
 #next()
-= Start and supervise a worker <sil-worker>
-A process needs the experiment configuration before it can exchange samples. The parent uses the active project so both sides resolve the same model definitions. It serializes a tuple into a temporary stream, rewinds it and connects it to the child's standard input. Serialization converts the startup objects into bytes Julia can reconstruct.
-#source("src/Experiments/Experiments.jl")
-```julia
-function launch(entry,config)
-    project = dirname(Base.active_project())
-    cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project -e $entry`
-    # Supply a finite input stream without waiting for child compilation.
-    mktemp() do _,io
-        serialize(io,config)
-        flush(io)
-        seekstart(io)
-        run(pipeline(cmd;stdin=io,stderr=stderr);wait=false)
-    end
-end
-```
+= Start a separate controller <sil-worker>
+The parent sends only startup configuration through the trusted child process input. The cart passes a history path and session ID. Each process loads the same registry. A channel filename appends the one-based group number to the path. An incompatible session or channel shape fails before the endpoint can bind.
 
-The parent returns from launch while the child loads code. The entry expression from the cart example includes the definitions and calls this worker.
-#source("src/Experiments/Experiments.jl")
+#source("tutorials/first-loop/loop.jl")
 ```julia
-function worker(make_controller)
-    registry,path,session,clock,settings,timeout = deserialize(stdin)
-    bus = attach_bus(path,registry,session)
+function child()
+    path, session = SystemSimulator.endpoint_config()
+    bus = attach_control(path, registry, session)
     try
-        control = make_controller(bus,settings)
-        state = bind_reader(bus,:plant_state)
-        scratch = SignalBuffer(state)
-        for i in eachindex(clock)
-            await_step!(scratch,state,i-1,timeout)
-            require_ok(control(i-1,clock[i]))
-        end
+        feedback(bus, () -> false)
     finally
         close!(bus)
     end
 end
 ```
 
-There are two state readers in the child. The worker's scratch reader waits for the right step. The controller runtime uses its own reader to gather inputs before execution. Without separate cursors, a readiness probe could consume a publication intended for the model. Only the initial configuration goes through standard input. State and command use the mapped region.
+The child releases its attachment on return. The creator remains responsible for retirement. The same feedback loop runs with a local handle or an attached handle.
 
-The parent checks for the exact step and a successful child exit. Its cleanup closes the bus, terminates a surviving child and waits for it. The timeout bounds waits in the coordinator. It cannot interrupt a local model function that never returns. Investigate the first child exception before increasing a timeout.
+#source("tutorials/first-loop/loop.jl")
+```julia
+function feedback(bus, done)
+    rt = started(Feedback(), bus, :controller, :plant_state, :controller_command)
+    count = Ref(0)
+    function verify(rt, step, t)
+        @assert rt.outputs[1] == -2 * rt.inputs[1]
+        count[] += 1
+    end
+    SystemSimulator.run!(rt; stop=() -> done() || count[] == 25, on_sample=verify)
+    @assert count[] == 25
+end
+```
 
-#check[*Trust boundary.* The entry string executes code and the configuration is deserialized. Both must come from trusted local sources. Never construct the entry from dashboard text or accept arbitrary serialized input.]
+The verification callback runs immediately after a successful command. Reading the state again at that point could observe a later measurement. Checking the controller's own input buffer makes the comparison meaningful even if the plant advances several times during one release.
 
-#next()
-== Understand what is transferred at startup
-
-The launch function creates an ordinary child process through Julia's `run` API. No distributed Julia worker pool is required. The project flag determines which package versions the new process attempts to load. `wait=false` returns a process handle to the parent immediately, allowing the child to compile while the parent prepares its waits.
-
-The parent and child cooperate using two distinct channels over the lifetime of a deterministic SIL run.
-
-#figure(grid(columns: (1fr, 1fr), gutter: 8pt,
-  block(fill: rgb("#eff5f6"), inset: 10pt)[*Parent* \ Create bus and initial state \ Serialize trusted configuration],
-  block(fill: rgb("#eff5f6"), inset: 10pt)[*Child* \ Resolve project and load models \ Deserialize configuration],
-  grid.cell(colspan: 2, block(width: 100%, fill: rgb("#d9eee9"), inset: 10pt)[Startup only — standard input \ Registry • mapping path • session • clock • settings • timeout]),
-  block(fill: rgb("#eff5f6"), inset: 10pt)[*Parent model* \ Publish state and wait for command],
-  block(fill: rgb("#eff5f6"), inset: 10pt)[*Child model* \ Wait for state and publish command],
-  grid.cell(colspan: 2, block(width: 100%, fill: rgb("#d9eee9"), inset: 10pt)[Repeated samples — shared memory \ State and command records with step, metadata and payload])),
-  caption: [Julia objects are serialized at startup; numeric samples subsequently use the mapped records.])
-
-The transfer of the registry determines exactly which group contracts the child should use. The path identifies the mapped file, and the session identifier identifies the intended run. The clock describes the sequence of simulation times. Settings contain model configuration and the integration step. Timeout determines how long participants tolerate a missing required publication. These values are reconstructed in the child before it binds the controller.
-
-Why pass the complete clock when a sample also contains simulation time? The clock specifies the experiment's finite horizon and its expected order. The sample metadata verifies that the corresponding participant has reached the same logical step. If the worker writes step 4 while the coordinator is waiting for step 3, the coordinator stops rather than silently treating that command as step 3's result.
-
-The parent also records the process handle. It can determine whether the worker exited and whether it completed successfully. During cleanup the parent closes the shared session, requests termination of a surviving worker, and can escalate to a kill if the process does not exit within the bounded wait. The child attaches to the region and closes only its own handle when done.
-
-This automatic child launch belongs to deterministic SIL. In the later drone deployment exercise a session owner is started explicitly, and the model, gateway and observers are launched independently. Their lifetimes are no longer tied to the finite clock of the cart experiment. The attachment mechanism is still the same.
+#check[*Process failure.* A dead writer cannot refresh its timestamp. Set a finite age limit and keep supervision active. Recreate the session after a participant fails. Reusing an ownership claim could allow two writers to modify a slot.]
 
 #next()
 = Change parameters at a boundary
@@ -853,6 +852,7 @@ function try_push!(queue::SpscQueue{T}, value::T)::Bool where {T}
         return false
     end
     @inbounds queue.storage[head] = value
+    # Publish the initialized slot last; the single consumer observes head before reading.
     queue.head[] = next
     return true
 end
@@ -865,6 +865,7 @@ For a parameter operation, `apply!` stages changes in a second buffer. This bran
 ```julia
     elseif req.operation == :parameters
         isempty(req.entries) && return :rejected
+        # Stage the entire patch: one invalid entry must not partly update live parameters.
         sync_values!(rt.candidate,rt.params)
         for (i,v) in req.entries
             1 <= i <= length(rt.params) && isfinite(v) || return :rejected
@@ -916,6 +917,7 @@ function remote_tick!(rt,port,k,t;kwargs...)
         port.status[1] = something(findfirst(==(status),RESULTS),3)
         port.pending = true
     end
+    # Retain a busy acknowledgement; reapplying its request would duplicate model changes.
     if port.pending
         status = publish!(port.replies,port.status,port.request.id,t)
         status == SNAPSHOT_OK && (port.pending = false)
@@ -1008,14 +1010,14 @@ At 36 ms with the next release due at 10 ms, the delay is 26 ms. Two full period
  [4],[40 ms],[38 ms],[Yield and recheck],
  [4],[40 ms],[40 ms],[Run tick 4])
 
-Skipping a callback matters for integration. A model that always advances one fixed step per invocation falls behind after a skip. Decide whether to abort, explicitly account for elapsed time, or use lockstep when numerical reproducibility is the goal. The standalone runtime reports skipped releases and advances the model by its configured fixed step only on completed calls.
+Skipping a callback matters for integration. A model that always advances one fixed step per invocation falls behind after a skip. Check release counters when comparing runs. The standalone runtime reports skipped releases and advances the model by its configured fixed step only on completed calls.
 
 #check[*Measure separately.* Record the scheduled release, actual entry and completion of each callback in preallocated arrays. Entry minus scheduled release measures lateness. Completion minus entry measures execution time. Place reporting after the loop so printing does not become part of the measurement.]
 
 #next()
 == Follow the consequences of independent scheduling
 
-For a controller running at 100 Hz, the nominal period is 10 ms. In a lockstep experiment, step $k$ asks for the state and command with exactly that label. A worker that runs slowly increases the wall-clock duration of the experiment. The simulated integration interval stays constant.
+For a controller running at 100 Hz, the nominal period is 10 ms. A gap in release numbers indicates a missed deadline. The simulated integration interval stays constant.
 
 An independent runtime continues on its own clock, reads the latest acceptable input and publishes whenever its release is due. The transport service can poll for incoming data more frequently than the model is scheduled. There is no requirement for plant and controller step labels to match. This allows the same control law to run on a separate host whose monotonic epoch differs.
 
@@ -1037,26 +1039,21 @@ The runtime uses a fixed integration step. If the scheduler skips releases, the 
 
 #next()
 = Keep observation outside the model
-A plot can skip points without looking wrong. A log used to reconstruct a run must account for every sample. In offline lockstep the coordinator can call an application callback after acquiring the state and command for the same step.
-#source("src/Experiments/Experiments.jl")
+The controller records a pair using the inputs it actually consumed. The trace has its own staging ring. The model does not wait for a second state to align with the command.
+
+#source("../SRTExperiments.jl/src/SRTExperiments.jl")
 ```julia
-observe!(::Nothing,k,t,x,u) = nothing
-observe!(callback,k,t,x,u) = callback(k,t,x,u)
+    function record(runtime,k,t)
+        x,u = runtime.inputs.values,runtime.outputs.values
+        sample[1] = count[]*dt
+        copyto!(sample.values,2,x,1,length(x))
+        copyto!(sample.values,2+length(x),u,1,length(u))
+        require_ok(publish!(w,sample,k,sample[1]))
+        count[] += 1
+    end
 ```
 
-The core knows only the callback contract. The application wrapper can publish a combined trace group, reserve a history ring, or pass nothing to disable observation. The offline logger drains history after the experiment. The TCP monitor can independently poll the latest trace. Neither service runs inside a model tick.
-
-For a live deployment, bind a reader directly to a group in shared memory. The logger and monitor can run as separate processes, with independent cursors and schedules. This example starts a continuous history drain from an already attached region.
-#source("../IO/File/SRTLogger.jl/src/SRTLogger.jl")
-```julia
-function run_logger!(reader,path;stop=()->false)
-    drain_history!(reader,path,nothing;timeout=Inf,stop)
-end
-```
-
-`reader` determines which group is recorded, and `path` determines the destination. The service keeps draining until the stop predicate or bus termination. It reports losses and invalid records independently of the model. The model never waits for a disk write.
-
-#check[*Build your own observer.* Bind a separate history reader before the run. For each successful read, accumulate the drop count and check the sequence against the previous record. A smooth display cannot establish log completeness.]
+The first slot stores controller integration time. The release number can skip when a deadline is missed. The sample count advances once per successful update. A finite run refuses an incomplete trace. A deployment logger must also inspect staging losses and any overwrites in the separate history ring.
 
 #next()
 = Put a message boundary in the loop
@@ -1071,6 +1068,10 @@ function encode(plan,src)
     end
     CU.CanFrame(plan.id,CU.uint_to_payload(bits))
 end
+"""
+Exchange each planned frame and decode it into route scratch storage. Return DISCONNECTED or
+INVALID on transport/ID failure; partial scratch changes are not published here.
+"""
 function send_frames!(route)
     for plan in route.plans
         frame = exchange(route.device,encode(plan,route.input))
@@ -1096,67 +1097,32 @@ The offline route publishes its received group only after all required frames ar
 
 #next()
 = Verify the drone offline
-The cart established ordering with one number. The drone has six states and two thrust commands. Its application supplies the deterministic CAN experiment configuration to SRTExperiments, which binds the models to decoded groups. This is a finite numerical regression path with an in-memory transport.
+The drone uses six measured state values and two commands. The controller and plant have separate periodic schedules in every mode. MIL uses Julia threads. SIL moves the controller to a process. Offline CAN wraps each model with an in-memory frame conversion.
+
 #source("../SRTExperiments.jl/src/OfflineCAN.jl")
 ```julia
-        states = SRTCANGateway.Route(bus, :plant_state, state_frames,
-                                     SRTCANGateway.Loopback(); max_age_ns=typemax(UInt64))
-        commands = SRTCANGateway.Route(bus, :controller_command, command_frames,
-                                       SRTCANGateway.Loopback(); limits, max_age_ns=typemax(UInt64))
-        try
-            controller = make_controller(bus, settings; source=:plant_state_rx)
-            plant = make_plant(bus, settings; source=:controller_command_rx)
+function SystemSimulator.control_step!(m::EncodedModel,x,y,p,dt)
+    r = m.route
+    control_step!(m.model,x,r.input,p,dt)
+    for i in eachindex(r.input.values)
+        isfinite(r.input[i]) || error("invalid CAN sample")
+        r.input[i] = clamp(r.input[i],r.low,r.high)
+    end
+    require_ok(SRTCANGateway.send_frames!(r))
+    copyto!(y.values,r.decoded.values)
+    nothing
+end
 ```
 
-The `_rx` suffix identifies a received group. Reading the original group here would bypass encoding. The gateway treats the plant and controller as owners of the original values and publishes received copies separately. The offline catalog comparison uses a 0.01 s step.
+The adapter bounds the output, exercises the encoder and decoder, then copies the decoded values to the outgoing group. This checks quantization without opening an interface. The two application test suites exercise all three modes. The finite plant holds its initial state until a first command arrives, so loading the controller cannot cause free fall during startup.
 
-#source("Shell · from SystemSimulator.jl with the sibling DroneExample checkout")
+#source("Shell · from SystemSimulator.jl")
 ```bash
-julia --project=../../DroneExample/DroneExperiment.jl -e '
-    using DroneExperiment
-    runmode(m) = DroneExperiment.simulate(mode=m, duration=0.2, dt=0.01)
-    local_result = runmode(:mil)
-    @assert runmode(:sil) == local_result
-    frames = runmode(:offline_can)
-    @assert size(frames.samples) == (8, 21)
-    @assert all(isfinite, frames.samples)'
+cd ../../DroneExample/DroneExperiment.jl
+julia --threads=4 --project=. test/runtests.jl
 ```
 
-If dependencies are missing, instantiate the example project with Julia's package manager in the matching sibling checkout. A successful assertion block finishes silently apart from environment messages. Compare the direct and split runs exactly. For the frame path, first check shape and finite values, then assess differences against the catalog resolution and model sensitivity.
-
-#check[*What this establishes.* Offline loopback tests conversion and routing in memory. It opens no CAN device. It does not exercise arbitration, wire faults, a physical controller, real sensor timing or independent shutdown. The cart and drone examples never require a physical connection.]
-
-#next()
-= Choose the drone execution mode
-The cart isolates signal exchange and scheduling. The planar drone has a more realistic plant whose six-dimensional state evolves under two thrust commands. It also has a controller that reads a position target. Both models are ordinary Julia packages, `DronePlant` and `DroneController`. The application package, DroneExperiment, adapts them to SystemSimulator, defines their signal contracts and supplies the configuration for each supported execution mode.
-
-#figure(table(columns: (1.1fr, 1.4fr, 1.9fr, 1.6fr), stroke: .4pt + sea, inset: 6pt,
- [*Mode*], [*Model processes*], [*Transport*], [*Clock*],
- [MIL], [One], [LocalSignalBus], [Lockstep],
- [SIL], [Parent plant + child controller], [SharedMemoryBus], [Lockstep],
- [Offline CAN], [One], [Local bus + encoded in-memory frames], [Lockstep],
- [Independent deployment], [A model per role + service processes], [One shared bus per role; CAN between them], [Independent periodic loops]),
- caption: [Choose the execution mode according to what the experiment is intended to demonstrate.])
-
-The finite `simulate` function uses SRTExperiments to build a clock with an explicit `clock_policy` (:range for Drone, :floor for Acrobot) and dispatch the run. The `can_dt` configuration specifies the catalog timestep; offline CAN rejects a different model timestep. The function prepares parameters, and supplies two model factories to the experiment coordinator. The entry string is the code used to start a SIL worker.
-
-#source("../../DroneExample/DroneExperiment.jl/src/DroneExperiment.jl")
-```julia
-    settings = (;duration,dt,reference,initial_state,plant,controller)
-    entry = "using DroneExperiment, SystemSimulator; worker(DroneExperiment.make_controller)"
-    clock = experiment_clock(duration,dt;policy=clock_policy)
-    logdir = normpath(joinpath(@__DIR__,"../../logs"))
-    run_experiment(REGISTRY,clock,settings,make_plant,make_controller,entry;
-                   mode,dt,logdir,state_catalog=STATE_OUTPUT_MESSAGES,
-                   command_catalog=THRUST_CMD_MESSAGES,limits=(0.,min(controller.thrust_limit,655.35)),can_dt,
-                   timeout,logfile,monitor_port)
-```
-
-In MIL the coordinator calls both factories in the same process. In SIL it calls the plant factory in the parent and starts the child using the entry string. The child imports DroneExperiment, calls the generic `worker` function and reconstructs its controller. The controller command for step $k$ must arrive before the plant advances to step $k+1$.
-
-The offline CAN path constructs routes that encode and decode in-memory frame payloads, so this path can reveal quantization or catalog mistakes even without CAN devices. The two decoded groups are used as model inputs. Live deployment instead invokes the independent entrypoints in the coming chapters. The former finite vcan simulation has been retired.
-
-The returned matrix has one column per time point and eight rows: six state values followed by both thrust commands. With the 10 ms step and 0.2 s duration used earlier, expect 21 columns and 20 plant advances. Compare MIL and SIL exactly for matching models and settings. The offline CAN result can differ due to quantization; the finite-value and shape assertions are only basic tests of that path.
+Look for the trajectory, offline CAN and gateway checks. A 0.2 second trace with 10 ms controller steps contains 21 pairs including the first observation at time zero. The plant's integration count depends on scheduling.
 
 #next()
 = Design the deployment across two hosts
@@ -1176,7 +1142,7 @@ The local model and CAN gateway execute independent loops. The model publishes i
 
 #table(columns: (1.3fr, 2.5fr, 2fr), stroke: .4pt + sea, inset: 6pt,
  [*Process*], [*Responsibility*], [*Uses*],
- [Session owner], [Allocate the shared region and maintain its lifetime], [Registry, native mapping],
+ [Session owner], [Allocate mappings and relay staging to history], [Registry, native mapping],
  [Model], [Read inputs, step one mathematical model and publish outputs], [SystemSimulator and model adapters],
  [CAN gateway], [Encode and transmit local output; decode and publish received input], [Catalog and bus handles],
  [Logger], [Drain retained records and write a file and index], [History reader],
@@ -1195,16 +1161,13 @@ The registry is the most important application-level agreement for the local par
 const REGISTRY = SignalRegistry([
     SignalGroup(:plant_state,:plant,["y","z","theta","vy","vz","omega"],
                 ["m","m","rad","m/s","m/s","rad/s"]),
-    SignalGroup(:controller_command,:controller,["T1","T2"],["N","N"]),
-    SignalGroup(:reference,:scenario,["ref_y","ref_z"],["m","m"])
+    SignalGroup(:controller_command,:controller,["T1","T2"],["N","N"])
 ])
 ```
 
 The state is a six-element Float64 buffer. A controller receiving that buffer reads position at slots 1 and 2, angle at slot 3, velocity at slots 4 and 5 and angular velocity at slot 6. The two-value command group contains $T_1$ and $T_2$ in newtons. The group name identifies what record is meant; the owner identifies which code is permitted to bind its writer.
 
-During deterministic experiments the registry also includes a two-value reference group. The controller factory has the constant reference configuration and publishes it before each controller tick using the scenario writer. Its runtime reads both the plant state and reference, giving it eight input values.
-
-During independent deployment the reference is instead supplied to the controller model at construction. The local controller reads six state values from its bus and uses its configured reference, by default a lateral position of 1 m and an altitude of 5 m. The deployment registry therefore needs only the local output and remote input. There is no scenario writer in the current deployment.
+The controller receives its constant reference at construction. All six input slots therefore come from the measured state. Both finite and deployed controllers use this arrangement.
 
 The logical names for the local output and the received input depend on which role is being launched.
 
@@ -1261,16 +1224,12 @@ There are two separate agreements to check. On the PC, the session owner, plant 
 #check[*Compatibility mistake.* If the plant side expects six state values but a logger is started with the controller role and the plant's mapping path, attachment is rejected by the schema check even though the two layouts have the same total memory size. A registry can also have the correct names but different units. The fingerprint rejects that local mismatch. The CAN catalogs are a separate contract that must be verified on both hosts.]
 
 #next()
-= Calculate the drone's shared-memory layout <drone-memory>
-In @memory-layout we calculated a 368-byte region for the cart's two one-value streams with capacity one. The drone's role-specific layout uses two groups with widths six and two, and a capacity of 1024 records per group.
+= Calculate the drone history layout <drone-memory>
+In @memory-layout we calculated a hypothetical 368-byte history region for the cart's two one-value streams with capacity one. The drone's role-specific layout uses two groups with widths six and two, and a capacity of 1024 records per group.
 
 #source("../../DroneExample/DroneExperiment.jl/src/SignalContract.jl")
 ```julia
 const DEPLOYMENT_CAPACITY = 1024
-
-create_session(role) = SharedMemoryBus(deployment_registry(role); capacity=DEPLOYMENT_CAPACITY)
-attach_session(role,path,session) =
-    attach_bus(path,deployment_registry(role),session; capacity=DEPLOYMENT_CAPACITY)
 ```
 
 Both the creator and every attaching participant use this capacity. When calculating the layout, remember that the global header has eight words, each group descriptor has four, and each stream begins with eight words reserved for a native mutex and two for the writer claim and sequence. A sample of width $w$ occupies $4+w$ words.
@@ -1295,185 +1254,71 @@ Each record has four metadata words. A state record at the beginning of the plan
 
 At 100 Hz, a 1024-record ring has a nominal history duration of 10.24 seconds. A logger can read through the ring independently of the controller's latest-value reads. The ring remains this size whether the experiment lasts two seconds or two hours. Permanent recording is delegated to the logger.
 
-#check[*Verify the number.* The session owner creates a temporary file of exactly 131360 bytes for either role. A read-only inspection of that file's size during the device-free exercise should agree with the calculation. The complete disk file is the mapped region, not a CSV log.]
+#check[*Verify the number.* The session owner creates a history file of exactly 131360 bytes for either role. A read-only inspection of that file's size during the device-free exercise should agree with the calculation. The complete disk file is the mapped region, not a CSV log.]
 
 #next()
 = Create a role session and attach other processes
-The session owner is the process responsible for creating the shared region and keeping its lifetime separate from the model and I/O processes. It creates a new region for each invocation. The role determines the registry; a random positive session identifier distinguishes one run from another.
+The role registry fixes the group order. The session process allocates the history file and one native channel per group. The model and gateway use endpoint one in opposite directions. A second endpoint allows a C++ driver to consume the same publications concurrently.
 
-#source("src/Communication/SharedMemoryBus.jl")
+#source("../../DroneExample/DroneExperiment.jl/src/SignalContract.jl")
 ```julia
-function SharedMemoryBus(registry;session=rand(UInt64),capacity=1,dir=tempdir())
-    path,io = mktemp(dir;cleanup=false)
+const DEPLOYMENT_CAPACITY = 1024
+
+# Endpoint 1 is the model or gateway. Endpoint 2 is reserved for an
+# independent driver. Observers consume history without claiming either.
+const CONTROL_READERS = 2
+create_session(role) = ControlBus(deployment_registry(role); readers=CONTROL_READERS,
+    capacity=DEPLOYMENT_CAPACITY,history=DEPLOYMENT_CAPACITY)
+attach_session(role,path,session) = attach_control(path,deployment_registry(role),session;
+    readers=CONTROL_READERS,capacity=DEPLOYMENT_CAPACITY,history=DEPLOYMENT_CAPACITY)
+attach_history(role,path,session) =
+    attach_bus(path,deployment_registry(role),session;capacity=DEPLOYMENT_CAPACITY)
+```
+
+The channel paths add `.ipc.1` and `.ipc.2` to the history path. The two capacities serve different delays. Staging covers relay delays. History covers logger delays. Each reader lane has three slots regardless of these capacities. A slow driver skips intermediate measurements independently of the CAN gateway.
+
+The entrypoint selects the correct attachment before dispatching to a service.
+
+#source("../../DroneExample/DroneExperiment.jl/examples/deploy.jl")
+```julia
+    attach = service in ("logger","monitor") ? App.attach_history : App.attach_session
+    bus = attach(role,args[3],parse(UInt64,args[4]))
     try
-        map_bus(io,path,registry,session,capacity,true)
-    catch
-        rm(path;force=true)
-        rethrow()
-    finally
-        close(io)
-    end
-end
-function attach_bus(path,registry,session;capacity=1)
-    open(path,"r+") do io
-        map_bus(io,path,registry,session,capacity,false)
-    end
-end
+        if service == "model"
+            length(args) == 4 || error("usage: model ROLE PATH SESSION")
+            App.run_model!(bus,role)
 ```
 
-The creator calls `mktemp`, which returns a new file path and a Julia file handle. Automatic deletion is disabled because other processes need to open that path later. The constructor maps the file with the creator flag, so `map_bus` allocates its exact size, writes the header, initializes the groups and native mutexes, and publishes readiness. If creation fails, the error path removes the temporary file.
-
-The other process calls `attach_bus` with the existing path, its locally calculated registry, the session identifier and the expected capacity. It opens the file in read/write mode because it needs to acquire shared mutexes even if it only reads data. With the creator flag false, `map_bus` checks the existing file size, header and descriptors. It does not initialize or overwrite the live records.
-
-The file mapping outlives the file handle that created it. Closing the handle in `finally` is therefore appropriate after a successful `Mmap.mmap` call. Each process has a Julia array pointing at locally mapped pages. Object references and prebound signal handles remain private to the process.
+A logger attaches to history and never claims a control lane. The model binds a writer for its output and a reader for its received input. It runs against the same registry as the gateway, so a different field order would fail the schema check.
 
 #next()
-== Tell creation from attachment
+== Add a C++ participant
+A driver links to the C library and includes its header. Open a separate handle for each endpoint. The executable interoperability test uses a one-value measurement and a one-value command. The group numbers begin at one. Reader indices in the C interface begin at zero.
 
-The mapping alone does not establish a shared session. Header validation identifies a compatible live region and assigns the responsibilities of the process that created it and the participants that subsequently attach. Compare these two paths as you read `SharedMemoryBus` and `map_bus`.
-
-#figure(table(columns: (1fr, 1fr), stroke: .4pt + sea, inset: 8pt,
- [*Session owner* \ `SharedMemoryBus(registry)`], [*Attaching participant* \ `attach_bus(path, registry, session)`],
- [Creates temporary file], [Opens existing file],
- [Sets size, header and descriptors], [Checks expected header and descriptors],
- [Initializes native mutexes], [Uses the existing mutexes],
- [Sets readiness once complete], [Requires readiness before attachment],
- [Closes and unlinks on shutdown], [Closes its own attachment only]),
- caption: [Creation and attachment use the same layout algorithm and have different ownership responsibilities.])
-
-The session path is an ordinary local filesystem name. On a two-host setup, the Raspberry Pi's path is valid only in its own environment and will generally differ from the Linux PC's path. The session identifiers are generated independently as well.
-
-Do not copy one host's path or identifier to the other in the hope of creating network shared memory. Create a role session on each host. Supply that host's printed path and decimal UInt64 identifier to its own model, gateway and observers. The CAN gateway is responsible for the communication across machines.
-
-The next chapter shows where those arguments come from in the actual command-line process entrypoint.
-
-The mapping can be backed by an ordinary file on Linux. The operating system maps its pages into the participants' address spaces, so the steady-state data exchange uses array loads and stores over mapped memory. There is no Julia serialization of each six-element model sample and no per-tick file opening. The operating system manages the backing pages, while the application uses its own signal format and guard protocol.
-
-For a Raspberry Pi deployment the native library must be built on the target architecture. The implementation explicitly requires little-endian, 64-bit Linux and a compatible process-shared pthread mutex representation. A native helper compiled for an x86-64 PC cannot be copied and used as an ARM64 binary. Build it using the target's compiler and keep the matching Julia project and application code on that machine.
-
-#next()
-= Understand the independent process entrypoint
-The finite SIL coordinator in @sil-worker starts a child automatically. For independent deployment, each invocation of `examples/deploy.jl` is one process. The operating system and shell start the Julia executable. The entrypoint decides which code to load based on its first argument and which role to use based on the second.
-
-#source("../../DroneExample/DroneExperiment.jl/examples/deploy.jl")
-```julia
-using SystemSimulator
-if !isempty(ARGS) && ARGS[1] == "model"
-    include("model.jl")
-    const App = DeploymentModel
-else
-    include("services.jl")
-    const App = DeploymentServices
-end
-if !isempty(ARGS) && ARGS[1] == "logger"
-    import SRTLogger
-elseif !isempty(ARGS) && ARGS[1] == "monitor"
-    import SRTMonitor
-end
+#source("test/Communication/peer.cpp")
+```cpp
+int main(int argc, char **argv) {
+    assert(argc == 5);
+    auto session = std::strtoull(argv[3],nullptr,10);
+    auto schema = std::strtoull(argv[4],nullptr,10);
+    auto *state = srt_channel_open(argv[1],session,schema,1,1,4,2,0);
+    auto *command = srt_channel_open(argv[2],session,schema,2,1,4,2,0);
+    assert(state && command);
+    assert(srt_bind_reader(state,1)==SRT_OK && srt_bind_writer(command)==SRT_OK);
+    srt_meta m{};
+    double x;
+    assert(srt_read_latest(state,&x,&m,UINT64_MAX,UINT64_MAX)==SRT_OK);
+    assert(x==21 && m.step==7 && m.valid);
+    x*=2;
+    assert(srt_publish(command,&x,m.step,m.simulation_time,srt_now_ns(),1)==SRT_OK);
+    srt_close(command);
+    srt_close(state);
+}
 ```
 
-This selection is important for deployment. The model branch includes `model.jl`, which imports the core numerical models and includes their adapters and contracts. The service branch includes `services.jl`, which imports the signal contract and conditionally loads CAN catalogs and the gateway when the first argument is `gateway`. Only the logger branch imports SRTLogger, and only the monitor branch imports SRTMonitor. Loading a session owner does not require executing the plant equations or opening a device.
+Reader index one is the second consumer. The first Julia reader still owns its own front slot. The test receives 21 and publishes 42 in an independent group. Its unlimited age and hard-coded values are only for this device-free test. A production driver must reject stale or invalid inputs, match the exact payload width and use a separate group for its own output when another writer already owns the command.
 
-The script does not pass a registry object from the session owner to the other processes in this deployment mode. They include the same source and construct the registry independently from the role argument. Only the path and session identifier are communicated through the command line. This is a concrete example of a static signal contract; changing the application definitions requires launching the participants with matching code.
-
-#next()
-== From role argument to a live region
-
-The selector in the entrypoint loads the appropriate implementation. The `main` function then parses and validates arguments. For the session service it runs a small ownership loop. For all other services it extracts the mapping descriptor and attaches to the existing region. This division makes the executable entrypoint suitable for external supervision: a script or service manager could start these commands, pass the descriptor, monitor their process handles and stop them in order.
-
-Here is the branch that creates the session.
-
-#source("../../DroneExample/DroneExperiment.jl/examples/deploy.jl")
-```julia
-function main(args)
-    length(args) >= 2 || error("usage: deploy.jl session|model|gateway|logger|monitor plant|controller [path session ...]")
-    service, role = args[1], Symbol(args[2])
-    if service == "session"
-        length(args) == 2 || error("usage: session ROLE")
-        bus = App.create_session(role)
-        try
-            println("Bus path: ",bus.path)
-            println("Session: ",bus.session)
-            flush(stdout)
-            while true
-                sleep(1)
-            end
-        finally
-            close!(bus)
-        end
-        return
-    end
-    length(args) >= 4 || error("provide the path and session printed by the session process")
-    bus = App.attach_session(role,args[3],parse(UInt64,args[4]))
-```
-
-The first two arguments identify the service and plant or controller role. A session invocation constructs the role-specific bus. The process prints the path and decimal session identifier, flushes its output so a caller can read the two values, and stays alive in a one-second sleep loop. This loop simply maintains ownership. It does not schedule a plant or controller tick.
-
-All other invocations require the path and the session identifier as arguments three and four. The identifier is parsed as a UInt64 so that its exact value is preserved. These participants attach to the region created by the session owner. The entrypoint then selects one service and eventually closes that attachment in its own cleanup block.
-
-There are no implicit subprocess launches in this live path. Running the session command alone will not start the model, logger or gateway; all must be started separately. This makes the execution and lifetime boundaries visible, and also means an application supervisor can be added without changing the model runtime.
-
-The optional CAN interface arguments select transmit and receive devices. A physical interface additionally requires explicit opt-in and separate authorization. The device-free exercise later in this guide launches only the session and model, observes their shared-memory data and does not open any CAN interface.
-
-It is also useful to distinguish the system process from its tasks. Each invocation is a Julia process with its own heap, scheduler and module state. Within a process, a task can yield execution to other Julia tasks, and the monitor can use tasks for its socket readers and writers. None of those tasks share Julia object references with another process. All cross-process signal exchange goes through the fixed-format bus records.
-
-
-
-#next()
-= Build the model runtime for one role
-After a model process attaches, the deployment configuration must construct just one mathematical model with the correct input and output contracts. The model's owner must be the same owner specified in the registry.
-
-#source("../../DroneExample/DroneExperiment.jl/src/Deployment.jl")
-```julia
-function build_model(bus,role; dt=0.01, can_dt=0.01, reference=DC.DroneReference(y=1.,z=5.),
-                     initial_state=DP.DroneState(), plant=DP.DroneParameters(),
-                     controller=DC.DroneControllerParams(m=plant.m,g=plant.g,d=plant.d))
-    output,input = role_groups(role)
-    dt == can_dt || throw(ArgumentError("deployment timestep must match can_dt"))
-    if role == :plant
-        model = Plant(DP.init_integrator(state=initial_state,parameters=plant,dt=dt))
-        target = :plant
-    else
-        model = Controller(DC.ThrustCommand(),DC.DroneReference(y=reference.y,z=reference.z),controller)
-        target = :controller
-    end
-    SimulationRuntime(model,bus,target,(input,),output,dt;max_age_ns=50_000_000)
-end
-```
-
-The keyword arguments are plant and controller configuration, reference, initial state and step interval. The current deployment uses a 10 ms period, matching the gateway's nominal CAN transmission period. For a plant invocation, the function initializes the numerical integrator with the configured initial state and physical parameters. It wraps that integrator in a `Plant` adapter, whose step updates the continuous state.
-
-For a controller invocation, the code constructs a `Controller` adapter with its reusable thrust command, configured target and controller parameters. There is no reference group in the deployment registry; the reference is stored in the model. The target symbol specifies the owner of the output group, and the input group is formed as a one-element tuple. The age bound of 50000000 ns equals 50 ms.
-
-`SimulationRuntime` binds the input group and claims the output group once, before execution. If the role, owner or signal group was wrong, the constructor fails instead of running with an unintended binding. The default parameter interface can be extended by a model that defines writable parameter names and validation. The current drone's deployed groups are configured model input/output groups.
-
-#next()
-== Activate one model and enter its loop
-
-Model construction completes the binding stage; the runtime still begins inactive. This preserves a useful boundary between configuring model state and permitting it to execute. The application submits a local start request because the standalone drone deployment is intended to begin running when its model command is launched.
-
-The next function starts the model.
-
-#source("../SRTExperiments.jl/src/Deployment.jl")
-```julia
-function run_model!(build_model,bus,role; stop=()->false, kwargs...)
-    runtime = build_model(bus,role;kwargs...)
-    submit!(runtime,Request(bus.session,runtime.target,1,:start)) == :pending || error("could not start model")
-    result = SystemSimulator.run!(runtime;stop)
-    runtime.fault && error("model runtime faulted")
-    result
-end
-```
-
-Runtime construction returns an inactive model. The start request contains the current bus session, the model target and the first request ID. A pending result indicates the request has been queued; the runtime services it at its next tick. The `run!` call then executes the periodic loop until its stop predicate, fault, inhibition or disconnection ends it. If a latched model fault terminates the loop, the application reports an error to its caller.
-
-The request queue is consumed by the model owner at the tick boundary. On a successful start, the owner sets its active flag. The owner then gathers its inputs and calls the step callback. This means the model becomes active within its own execution context, so an external request does not mutate the plant integrator or controller command concurrently.
-
-The model process owns its private model state and buffers. In SIL and MIL, factories create similar runtime objects but pass them to the finite coordinator. In deployment, `run!` executes a model independently. The gateway never needs an integrator reference or a controller callback to exchange data with it.
-
-As the model's release count increases, the loop uses the configured period to calculate scheduled simulation time. The device-free exercise deliberately leaves the incoming command group empty. The plant's fallback fills the input array with zero actuation and returns true, authorizing an integration step in the simulated model. The controller keeps the default missing-input behavior: its callback does not run without valid state, and the runtime attempts to publish invalid zero. These policies are different because the plant is a mathematical simulation and the controller produces commands.
-
-A fault or Ctrl-C exits the loop and its cleanup attempts an invalid-zero publication. The attachment is closed by the surrounding process entrypoint. The session owner can remain alive for subsequent observation and orderly service shutdown.
+Run the core tests in @verification to compile and run the driver. The setup passes the session, schema and channel paths directly. No Julia object layout enters the C++ program.
 
 #next()
 == Read the plant and controller adapters
@@ -1489,16 +1334,13 @@ struct Controller <: AbstractSystem
 end
 function SystemSimulator.control_step!(c::Controller,x,u,params,dt)
     state = (y=x[1],z=x[2],theta=x[3],vy=x[4],vz=x[5],omega=x[6])
-    if length(x) == 8
-        c.reference.y,c.reference.z = x[7],x[8]
-    end
     DC.control!(c.command,state,c.reference,c.params)
     u[1],u[2] = c.command.T1,c.command.T2
     nothing
 end
 ```
 
-The state named tuple gives each of the six numeric slots a meaningful name. The field order corresponds exactly to `plant_state` or `plant_state_rx` in the contract. In an offline experiment the input also includes the reference from the scenario group; in deployment the controller receives only six values and uses the target supplied at construction. The condition on input length selects that difference. The controller updates its reusable thrust command and copies the two outputs into the runtime's output buffer. The runtime publishes these values to the controller-owned group.
+The state named tuple gives each of the six numeric slots a meaningful name. The field order corresponds exactly to `plant_state` or `plant_state_rx` in the contract. The controller uses its configured target in all modes. The controller updates its reusable thrust command and copies the two outputs into the runtime's output buffer. The runtime publishes these values to the controller-owned group.
 
 The simulated plant receives two thrust values and produces six state values after one integration step.
 
@@ -1517,7 +1359,7 @@ end
 
 Observe the different argument names. For the controller, `x` is state input and `u` is command output. For the plant, `u` is command input and `x` is state output. Both have the same generic runtime signature. The plant adapter applies the two thrust inputs through DronePlant, advances the integrator by one configured step and copies the resulting state into the six-value buffer. Neither adapter encodes a CAN frame, opens a file, maps another host's memory, or calls the peer.
 
-The important relationship is mathematical. The controller uses the latest available state to compute thrust. The plant uses the latest available thrust to update state. In a deterministic run the coordinator alternates these steps. During independent operation the two computations are scheduled separately and communicate asynchronously through their buses and gateway.
+The important relationship is mathematical. The controller uses the latest available state to compute thrust. The plant uses the latest available thrust to update state. During independent operation the two computations are scheduled separately and communicate asynchronously through their buses and gateway.
 
 #check[*Understand the boundary.* To reuse this deployment with another controller algorithm, keep the same input and output contract and implement its control step. To use a different measurement transport, implement a gateway that publishes the same received input. The numerical model and its scheduler can remain unchanged when those interfaces match.]
 
@@ -1575,7 +1417,7 @@ SESSION='<session identifier printed by terminal A>'
 julia --project=../../DroneExample/DroneExperiment.jl -e '
     using SystemSimulator
     include("../../DroneExample/DroneExperiment.jl/examples/services.jl")
-    bus = DeploymentServices.attach_session(
+    bus = DeploymentServices.attach_history(
         :plant, ARGS[1], parse(UInt64, ARGS[2]))
     try
         r = bind_reader(bus, :plant_state)
@@ -1603,7 +1445,7 @@ Use `stat` while the session owner remains active to compare the file allocation
 stat --format='%s bytes' "$BUS"
 ```
 
-The expected size of this deployment's plant session is 131360 bytes, as calculated in @drone-memory. The observer has an independent reader cursor; exiting it does not stop the model. Its closing call marks its own attachment closed. It is not the creator and cannot unlink the session through `close!`.
+The expected size of this deployment's plant history file is 131360 bytes, as calculated in @drone-memory. The observer has an independent reader cursor; exiting it does not stop the model. Its closing call marks its own attachment closed. It is not the creator and cannot unlink the session through `close!`.
 
 When finished, interrupt the model process in terminal B first. The runtime attempts to publish an invalid zero output and closes its attachment when it exits. A reader that attaches while terminal A still owns the bus should see that publication as invalid, unless publication failed. Stop terminal A last. The session owner clears readiness and removes the mapping path. Restarting the exercise creates a new session even if the registry is identical.
 
@@ -1716,6 +1558,10 @@ struct TransmitRoute{R}
     command::Bool
 end
 
+"""
+Bind a source reader and compile frame plans before live transmission. max_age_ns sets
+freshness; supplying limits identifies a command route.
+"""
 function TransmitRoute(bus, group, catalog; max_age_ns=50_000_000, limits=nothing)
     reader = bind_reader(bus, group; max_age_ns)
     sample = SignalBuffer(reader)
@@ -1724,7 +1570,7 @@ function TransmitRoute(bus, group, catalog; max_age_ns=50_000_000, limits=nothin
 end
 ```
 
-The `reader` member refers to the local model output. Every call to the route constructor creates a separate reader with its own cursor and a sample vector of the correct width. The `plans` array holds precomputed field layouts. `low` and `high` are the range for command limiting; state routes use an unbounded physical range until they reach the representable CAN fields. The Boolean `command` distinguishes a route that must attempt a zero on missing input.
+The `reader` member refers to the local model output. The route claims its assigned reader once and allocates a sample vector of the correct width. The `plans` array holds precomputed field layouts. `low` and `high` are the range for command limiting; state routes use an unbounded physical range until they reach the representable CAN fields. The Boolean `command` distinguishes a route that must attempt a zero on missing input.
 
 The 50 ms default age bound is a property of the reader handle. Other readers observing the same group may use a different age policy. For example, a historian needs to record older retained samples; a gateway should reject an old command even if an observer would still show it on a graph. Those different policies do not change the original bytes of the published record.
 
@@ -1800,7 +1646,7 @@ When a new valid sample is available, the route optionally clamps the command va
 
 An invalid or stale snapshot follows a different policy. A state route does not send an invalid state. A command route attempts to send an encoded zero command. This becomes particularly important when the controller process stops publishing or the input writer fails. The default maximum age is 50 ms, which corresponds to five nominal 10 ms model periods. If the gateway repeatedly observes unavailable or stale commands, it can repeatedly attempt zero frames at its TX releases.
 
-The guard is held only while copying the record out of the shared region. Encoding and device transmission happen after the copy, so a slow transmit queue cannot hold the model's signal-group mutex. The live device uses nonblocking writes. A full transmit queue can fail and the gateway can exit, leaving remote input timeout policies to take effect.
+The gateway copies from its dedicated slot and performs device I/O using its private buffer. A slow transmitter may skip intermediate publications. Nonblocking writes can fail, so the receiver must enforce its own freshness limit even if a final zero never arrives.
 
 The zero frame is an attempt to communicate a safe command. A closed socket, lost connection or powered-down remote host can prevent a frame from arriving. This is why the receiving model must also check the freshness of its local received group. A transmitter alone cannot ensure that another machine applies zero thrust.
 
@@ -1936,7 +1782,7 @@ The gateway loop polls at a nominal 1 ms interval and attempts TX at 10 ms inter
  [State stored locally], [Frame encoding and send], [Received state stored], [State used by controller]),
  caption: [Each arrow through this path can introduce a wait determined by local scheduling and communication.])
 
-A received group's publication sequence is local and increases whenever a complete frame set is accepted. Its age comes from local acquisition. The remote model's integration step label does not cross CAN in the current design. Consequently the deployment calls `tick!(...; expected=nothing)`. Validity and age replace step equality for free-running models.
+A received group's publication sequence is local and increases whenever a complete frame set is accepted. Its age comes from local acquisition. The remote model's integration step label does not cross CAN in the current design. The runtime checks freshness and validity using local acquisition time.
 
 The groups defined in @drone-contract are the addresses for this exchange. The state and command values along this journey also undergo quantization, clipping to representable fields and command bounds. A logger on both hosts helps reveal such differences. Correlating them precisely in time across hosts requires an appropriate clock-synchronization or timestamping strategy in the application and protocol.
 
@@ -1982,7 +1828,7 @@ julia --project=../../DroneExample/DroneExperiment.jl \
 
 The corresponding monitor command is `monitor plant "$BUS" "$SESSION" plant_state 9101` with the same Julia project and entrypoint. It requires a free local port. The logger produces its files inside the example repository's logs directory. Stop these optional processes before terminating the session owner. If you run the logger again, choose a new filename so the previous evidence is preserved.
 
-For offline lockstep, observation is handled differently. The application builds a combined trace with time, state and command from the same logical step. It can defer writing that trace to CSV until the simulation ends. Live model and gateway output sequences need not match, so independent history files preserve their own metadata rather than claiming every pair represents a synchronized step.
+For finite runs, observation is handled differently. The application builds a combined trace with controller time, the input state and the resulting command. It can defer writing that trace to CSV until the simulation ends. Live model and gateway output sequences need not match, so independent history files preserve their own metadata rather than claiming every pair represents a synchronized step.
 
 #next()
 == Compare historical logging and latest-value telemetry
@@ -2048,7 +1894,10 @@ The test constructs separate model and gateway bindings to both regions, warms t
         push!(tasks,@async SRTCANGateway.run_gateway!(controller_tx,controller_rx,controller_wire;stop=()->stop[]))
         push!(tasks,@async SystemSimulator.run!(plant;stop=()->stop[]))
         push!(tasks,@async SystemSimulator.run!(controller;stop=()->stop[]))
-        reader = bind_reader(plant_bus,:controller_command_rx)
+        for session in (plant_bus,controller_bus)
+            push!(tasks,@async run_telemetry!(session;stop=()->stop[]))
+        end
+        reader = bind_reader(plant_bus.telemetry,:controller_command_rx)
         sample = SignalBuffer(reader)
         @test timedwait(10.;pollint=0.01) do
             status = read_snapshot!(sample,reader).status
@@ -2067,7 +1916,7 @@ The integration case complements the explicit schema, ring-buffer and failure te
 
 #table(columns: (1.6fr, 3.2fr), stroke: .4pt + sea, inset: 6pt,
  [*Test set*], [*Property exercised*],
- [Drone trajectory], [MIL follows an independent numerical reference and SIL matches MIL for the configured steps],
+ [Drone trajectory], [Commands match the state the controller consumed. Release numbers increase in each mode],
  [Offline CAN], [In-memory encode/decode produces finite values and the expected sample count],
  [Independent model and gateway services], [Separate runtime and route tasks communicate through two session mappings and a simulated wire],
  [Application paired history], [Offline telemetry records time, state and command together])
@@ -2078,9 +1927,9 @@ julia --threads=4 --project=../../DroneExample/DroneExperiment.jl \
     ../../DroneExample/DroneExperiment.jl/test/runtests.jl
 ```
 
-Expect the trajectory, offline CAN, independent model and gateway services, and application paired history test sets to pass. They cover both exact MIL/SIL equivalence and the asynchronous device-free route. For a failure, start with the first assertion that fails instead of assuming a model or gateway is at fault. Check registry and session compatibility, group owners, successful model activation, frame order, receive window and freshness. These tests are designed to remain independent of a configured CAN interface.
+Expect the trajectory, offline CAN, independent model and gateway services, and application paired history test sets to pass. They cover both controller input coherence and the asynchronous device-free route. For a failure, start with the first assertion that fails instead of assuming a model or gateway is at fault. Check registry and session compatibility, group owners, successful model activation, frame order, receive window and freshness. These tests are designed to remain independent of a configured CAN interface.
 
-The independent test case also has explicit cleanup: it asks the four tasks to stop, waits for their completion, closes all the attaching handles and closes the two creator sessions. This exercises the lifetime of model and gateway bindings under one test supervisor. The device-free terminal exercise shows the corresponding operating-system process boundary. Compare the two when diagnosing a fault: a task can share a Julia object with another task in the same process, whereas the independent deployment processes exchange their signal samples only through the mapped records.
+The independent test case also has explicit cleanup: it asks the model, gateway and relay tasks to stop, waits for their completion, closes all the attaching handles and closes the two creator sessions. This exercises the lifetime of model and gateway bindings under one test supervisor. The device-free terminal exercise shows the corresponding operating-system process boundary. Compare the two when diagnosing a fault: a task can share a Julia object with another task in the same process, whereas the independent deployment processes exchange their signal samples only through the mapped records.
 
 To establish actual transport performance, an additional authorized test would use prepared virtual interfaces or a reviewed physical setup, measure end-to-end latency and check that missing frames, stale inputs, shutdown and reconnection produce the intended behavior. The offline tests are useful preparation for that work.
 
@@ -2135,10 +1984,13 @@ A virtual CAN interface is a Linux software device. It exercises socket transpor
             last_step[] = step
             last_time[] = time
             # There is no peer-step barrier in a free-running model.
-            if remote === nothing
-                tick!(runtime, step, time; expected=nothing, allow_missing=true)
+            status = if remote === nothing
+                tick!(runtime, step, time; allow_missing=true)
             else
-                remote_tick!(runtime, remote, step, time; expected=nothing, allow_missing=true)
+                remote_tick!(runtime, remote, step, time; allow_missing=true)
+            end
+            if on_sample !== nothing && status == SNAPSHOT_OK
+                on_sample(runtime,step,time)
             end
         end
 ```
@@ -2165,8 +2017,8 @@ Start with a paper trace, then implement one contract at a time. Make a regressi
  [Ring],[Write four times at capacity two],[First history read reports two losses],
  [Runtime],[Return a nonfinite command],[Fault latched, invalid zero record],
  [Mapping],[Attach with the wrong session],[Rejected before access],
- [Worker],[Exit before publishing],[Parent aborts and unlinks region],
- [Clock],[Advance on the last sample],[An extra plant call, caught by counting calls],
+ [Controller],[Exit before publishing],[Parent aborts and unlinks region],
+ [Clock],[Miss a release],[A gap in release indices and an incremented miss counter],
  [Transport],[Lose a required frame],[No fresh received state])
 
 #source("Shell · core tests, then the complete sibling regression suite")
@@ -2177,8 +2029,8 @@ julia --project=. benchmark/exchange.jl
 ../check-phase4.sh
 ```
 
-The core tests exercise request ordering, worker cleanup, lock contention and owner death. The benchmark reports allocations and timing percentiles for each bus within one process. Warm up before measuring. A zero allocation count says nothing about operating system scheduling or a hardware deadline. The full suite needs both examples and localhost sockets.
+The core tests exercise request ordering, native interoperability, lock contention and owner death. The benchmark reports allocations and timing percentiles for each bus within one process. Warm up before measuring. A zero allocation count says nothing about operating system scheduling or a hardware deadline. The full suite needs both examples and localhost sockets.
 
 *Diagnose from the first failure.* A missing guard points to the build step. An incompatible mapping calls for matching registries, capacity and a new session. For a timeout check the child project, the initial state publication, step labels and worker errors in that order. A discrepancy at the first CAN sample often points to field order, units or scaling.
 
-*Recap.* The model defines the equation. The registry fixes meaning and ownership. The bus moves coherent records. The runtime validates inputs and applies changes at a boundary. The coordinator pairs decisions with states. Changing the transport is straightforward to investigate offline because each contract has a separately observable result. In independent drone deployment, the local shared-memory session defines ownership and the CAN gateway relates it to the remote session. The model process retains the same adapter and execution contract, independent of logging, monitoring and wire format.
+*Recap.* The model defines the equation. The registry fixes meaning and ownership. The bus moves coherent records. The runtime validates inputs and applies changes at a boundary. The controller records the input used for each decision. Changing the transport is straightforward to investigate offline because each contract has a separately observable result. In independent drone deployment, the local shared-memory session defines ownership and the CAN gateway relates it to the remote session. The model process retains the same adapter and execution contract, independent of logging, monitoring and wire format.

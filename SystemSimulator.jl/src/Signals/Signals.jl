@@ -204,7 +204,7 @@ Sequence numbering starts at one.
 """
 offset(s, seq) = s.base + 2 + Int((seq-1) % UInt64(s.capacity)) * (4+s.width)
 
-# An optional readiness hint lets lockstep waiters avoid contending with a producer.
+# An optional readiness hint lets command readers avoid contending with a producer.
 # The data copy still requires the guard, even after observing a new sequence.
 """
 Return a readiness hint for a reader. The shared-memory specialization compares the

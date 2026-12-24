@@ -18,7 +18,7 @@ Use `using SystemSimulator` to access all components. The implementation is orga
 | [SystemSimulator.jl/src/Signals](Signals.qmd) | Group contracts, local storage, snapshots, history and command client |
 | [SystemSimulator.jl/src/Communication](Communication.qmd) | Shared storage, process attachment and native guards |
 | `SystemSimulator.jl/src/Runtime` | Model hooks, lifecycle, tick, independent scheduling and remote owner |
-| [SystemSimulator.jl/src/Experiments](Experiments.qmd) | Model factories, lockstep and worker supervision |
+| [SRTExperiments.jl](Experiments.qmd) | Model factories, periodic execution and process supervision |
 
 The base package does not open devices, start workers or require the native helper on import. The application can load `SRTCANGateway`, `SRTLogger` and `SRTMonitor` independently. The core has no I/O extensions. An adapter imports the same `SystemSimulator` types as its application.
 
@@ -73,7 +73,7 @@ end
 
 ## Tick and failure semantics
 
-`tick!(rt, k, t; expected=k, output_step=k, output_time=t)` handles at most one queued request, checks all snapshots and skew, gathers slots and invokes the model. A plant consuming command $k$ can set `output_step=k+1` and supply the next simulation time. Free-running readers can use `expected=nothing` with explicit age limits.
+`tick!(rt, k, t; allow_missing=false)` handles one queued request, checks freshness and inter-group skew, then invokes the model. It publishes the local release index and time. Set finite age limits and only enable missing-input fallback when the model can safely handle it.
 
 An inactive, inhibited or invalid tick attempts to publish an invalid zero result. Publication can itself fail, so check the returned status. Exceptions in model application or control latch a fault. `inhibit!` prevents further activation independently of queue capacity. Retire the runtime after a fault.
 

@@ -7,11 +7,21 @@ subtitle: "Coherent signal publication between Julia processes"
 
 **Entry point**  `src/Communication/SharedMemoryBus.jl`
 
-## Session lifecycle
+## Control and telemetry
+
+`ControlBus(registry;capacity,history,readers)` creates one native channel per
+group and a shared history file. `attach_control` validates channel version,
+schema, session, width, staging capacity and reader count. Each critical
+reader claims a dedicated triple buffer. A producer exchanges the completed
+slot with each reader and stages one copy for the relay. The only relay
+calls `run_telemetry!` and retries busy history writes. Monitor staging
+losses with `telemetry_drops`. The C ABI is in `deps/srt_ipc.h`.
+
+## History session lifecycle
 
 `SharedMemoryBus(registry; session, capacity=1, dir=tempdir())` creates a private temporary file and maps it into memory. A second process calls `attach_bus(path, registry, session; capacity=1)`. It must supply the same ordered registry and capacity.
 
-The backend requires little-endian 64-bit Linux, a C11 compiler and process-shared robust pthread mutexes. Build the helper once per checkout and rebuild it after changing `deps/guard.c`. The native library is generated locally.
+The backend requires little-endian 64-bit Linux, a C11 compiler and process-shared robust pthread mutexes. Build the helper once per checkout and rebuild it after changing any native source or header. The native library is generated locally.
 
 ## Region layout
 

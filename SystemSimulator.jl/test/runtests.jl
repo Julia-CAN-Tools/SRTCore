@@ -37,11 +37,15 @@ end
         @test acknowledge(req) == status
         @test rt.outputs[1] == (id == 2 ? 3 : 6)
     end
-    @test tick!(rt,1,0.01) == STALE
+    # A fresh sample survives a different release number. Once its age
+    # exceeds the limit the runtime must stop using it, even if unchanged.
+    @test tick!(rt,1,0.01) == SNAPSHOT_OK
+    first(rt.bindings).reader.max_age = UInt64(0)
+    @test tick!(rt,2,0.02) == STALE
     @test rt.outputs[1] == 0
     bad = Request(b.session,:control,4,:parameters,[1=>13.])
     submit!(rt,bad)
-    @test tick!(rt,1,0.01) == INVALID
+    @test tick!(rt,3,0.03) == INVALID
     @test acknowledge(bad) == :fault && rt.fault
     @test rt.params[1] == 2
 end
@@ -70,9 +74,14 @@ end
 module LocalTests
 include("Signals/runtests.jl")
 end
-module CoordinatorTests
-include("Experiments/runtests.jl")
+@testset "periodic releases" begin
+    seen = UInt64[]
+    run_periodic!(() -> length(seen)==3,UInt64(100_000)) do k,now
+        push!(seen,k)
+    end
+    @test all(diff(seen) .> 0)
 end
+
 module SharedTests
 if Sys.islinux() && Sys.WORD_SIZE == 64 && ENDIAN_BOM == 0x04030201
     include("Communication/runtests.jl")
@@ -103,4 +112,7 @@ end
     @test reads[] == 3
     @test read_snapshot!(sample,reader).status == INVALID
     @test !rt.active
+end
+if Sys.islinux() && Sys.WORD_SIZE == 64 && ENDIAN_BOM == 0x04030201
+    include("Communication/control.jl")
 end
