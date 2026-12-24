@@ -107,3 +107,10 @@ end
     @test result.metadata.timestamp_ns == 110
     @test output.values == [1.,2.]
 end
+
+@testset "SocketCAN extended data filter" begin
+    f = SRTCANGateway.data_filter(UInt32(0x0cff0110))
+    @test f.can_id == 0x8cff0110
+    @test f.can_mask == 0xdfffffff
+    @test f.can_mask & 0x20000000 == 0
+end

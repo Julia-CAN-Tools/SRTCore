@@ -164,12 +164,14 @@ Configure exact extended-ID SocketCAN filters for a route. The generic transport
 no-op for in-memory devices.
 """
 configure_rx!(device, route) = nothing
-"""
-Configure exact extended-ID SocketCAN filters for a route. The generic transport hook is a
-no-op for in-memory devices.
-"""
+# CAN_ERR_FLAG in a SocketCAN filter mask selects error traffic. Match
+# extended data frames by identifier, EFF and RTR only.
+const CAN_RTR_FLAG = UInt32(0x40000000)
+data_filter(id) = CI.CanFilter(id | CI.CAN_EFF_FLAG,
+                              CI.CAN_EFF_MASK | CI.CAN_EFF_FLAG | CAN_RTR_FLAG)
+
 function configure_rx!(device::CI.SocketCanDriver, route)
-    filters = [CI.CanFilter(plan.id | CI.CAN_EFF_FLAG, typemax(UInt32)) for plan in route.plans]
+    filters = [data_filter(plan.id) for plan in route.plans]
     CI.set_filters!(device, filters)
 end
 
