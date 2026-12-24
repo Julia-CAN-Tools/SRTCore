@@ -33,6 +33,9 @@ struct SockAddrCAN
     addr::NTuple{8, UInt8}
 end
 
+"""
+Return the Linux ABI size in bytes of this SocketCAN structure, including required padding.
+"""
 Base.sizeof(::Type{SockAddrCAN}) = 16
 
 struct CanFrameRaw
@@ -44,6 +47,9 @@ struct CanFrameRaw
     data::NTuple{8,UInt8}
 end
 
+"""
+Return the Linux ABI size in bytes of this SocketCAN structure, including required padding.
+"""
 Base.sizeof(::Type{CanFrameRaw}) = 16
 
 struct PollFD
@@ -65,6 +71,10 @@ end
 
 # ─── Driver ──────────────────────────────────────────────────────────────────
 
+"""
+Atomically mark the driver closed and close its descriptor once. Warn on an OS close
+failure; repeated calls return without closing again.
+"""
 function _close_fd(sc)
     old = @atomicswap sc.closed = true
     old && return nothing
@@ -87,6 +97,11 @@ mutable struct SocketCanDriver <: AbstractCanDriver
     _poll_buf::Base.RefValue{PollFD}        # reused every poll() ccall
     _int_buf::Base.RefValue{Cint}           # reused by set_recv_own_msgs!()
 
+    """
+    Open and bind a raw Linux SocketCAN socket to the named existing interface. Throw on
+    setup failure and close any partially opened descriptor; opening alone does not
+    configure the interface.
+    """
     function SocketCanDriver(channelname::String)
         handler = ccall(:socket, Cint, (Cint, Cint, Cint), PF_CAN, SOCK_RAW, CAN_RAW)
         handler < 0 && throw(SocketCANError("socket() failed: $(Libc.strerror(Libc.errno()))"))
@@ -113,11 +128,17 @@ mutable struct SocketCanDriver <: AbstractCanDriver
     end
 end
 
+"""
+Shut down and close the SocketCAN driver idempotently, interrupting blocked readers.
+"""
 function close(sc::SocketCanDriver)
     _close_fd(sc)
     return nothing
 end
 
+"""
+Return whether this queue or CAN driver is open without changing its state.
+"""
 function Base.isopen(sc::SocketCanDriver)::Bool
     return !(@atomic sc.closed)
 end
@@ -171,6 +192,10 @@ end
 
 # ─── Write ───────────────────────────────────────────────────────────────────
 
+"""
+Require the identifier to fit the selected standard or extended CAN representation; throw
+ArgumentError otherwise.
+"""
 function _validate_canid(canid::UInt32, extended::Bool)
     if canid & ~CAN_EFF_MASK != 0
         throw(ArgumentError("CAN ID 0x$(string(canid; base=16)) has bits set above 29-bit range; pass raw ID without flags"))
@@ -206,6 +231,10 @@ function write(sc::SocketCanDriver, canid::UInt32, data::NTuple{8,UInt8}; extend
     throw(SocketCANError("write() failed on '$(sc.channelname)': $(Libc.strerror(Libc.errno()))"))
 end
 
+"""
+Copy dlc bytes into a zero-padded eight-byte payload tuple. The caller supplies a validated
+classic-CAN DLC and sufficient input bytes.
+"""
 @inline function _make_data_tuple(data::AbstractVector{UInt8}, dlc::Int)::NTuple{8,UInt8}
     (dlc >= 1 ? data[1] : UInt8(0),
      dlc >= 2 ? data[2] : UInt8(0),

@@ -1096,8 +1096,8 @@ The offline route publishes its received group only after all required frames ar
 
 #next()
 = Verify the drone offline
-The cart established ordering with one number. The drone has six states and two thrust commands. Its application owns the deterministic CAN experiment and binds the models to decoded groups. This is a finite numerical regression path with an in-memory transport.
-#source("../../DroneExample/DroneExperiment.jl/src/OfflineCAN.jl")
+The cart established ordering with one number. The drone has six states and two thrust commands. Its application supplies the deterministic CAN experiment configuration to SRTExperiments, which binds the models to decoded groups. This is a finite numerical regression path with an in-memory transport.
+#source("../SRTExperiments.jl/src/OfflineCAN.jl")
 ```julia
         states = SRTCANGateway.Route(bus, :plant_state, state_frames,
                                      SRTCANGateway.Loopback(); max_age_ns=typemax(UInt64))
@@ -1138,21 +1138,18 @@ The cart isolates signal exchange and scheduling. The planar drone has a more re
  [Independent deployment], [A model per role + service processes], [One shared bus per role; CAN between them], [Independent periodic loops]),
  caption: [Choose the execution mode according to what the experiment is intended to demonstrate.])
 
-The finite `simulate` function builds a clock, prepares parameters, and supplies two model factories to the experiment coordinator. The entry string is the code used to start a SIL worker.
+The finite `simulate` function uses SRTExperiments to build a clock with an explicit `clock_policy` (:range for Drone, :floor for Acrobot) and dispatch the run. The `can_dt` configuration specifies the catalog timestep; offline CAN rejects a different model timestep. The function prepares parameters, and supplies two model factories to the experiment coordinator. The entry string is the code used to start a SIL worker.
 
 #source("../../DroneExample/DroneExperiment.jl/src/DroneExperiment.jl")
 ```julia
     settings = (;duration,dt,reference,initial_state,plant,controller)
     entry = "using DroneExperiment, SystemSimulator; worker(DroneExperiment.make_controller)"
-    clock = collect(0.:Float64(dt):Float64(duration))
+    clock = experiment_clock(duration,dt;policy=clock_policy)
     logdir = normpath(joinpath(@__DIR__,"../../logs"))
-    with_telemetry(REGISTRY,clock,dt,logdir;logfile,monitor_port) do telemetry
-        if mode == :offline_can
-            return offline_can(REGISTRY,clock,settings,make_plant,make_controller,
-                                STATE_OUTPUT_MESSAGES,THRUST_CMD_MESSAGES,(0.,min(controller.thrust_limit,655.35));telemetry)
-        end
-        lockstep(REGISTRY,clock,settings,
-                 make_plant,make_controller,entry;mode,timeout,telemetry)
+    run_experiment(REGISTRY,clock,settings,make_plant,make_controller,entry;
+                   mode,dt,logdir,state_catalog=STATE_OUTPUT_MESSAGES,
+                   command_catalog=THRUST_CMD_MESSAGES,limits=(0.,min(controller.thrust_limit,655.35)),can_dt,
+                   timeout,logfile,monitor_port)
 ```
 
 In MIL the coordinator calls both factories in the same process. In SIL it calls the plant factory in the parent and starts the child using the entry string. The child imports DroneExperiment, calls the generic `worker` function and reconstructs its controller. The controller command for step $k$ must arrive before the plant advances to step $k+1$.
@@ -1428,11 +1425,11 @@ After a model process attaches, the deployment configuration must construct just
 
 #source("../../DroneExample/DroneExperiment.jl/src/Deployment.jl")
 ```julia
-function build_model(bus,role; dt=0.01, reference=DC.DroneReference(y=1.,z=5.),
+function build_model(bus,role; dt=0.01, can_dt=0.01, reference=DC.DroneReference(y=1.,z=5.),
                      initial_state=DP.DroneState(), plant=DP.DroneParameters(),
                      controller=DC.DroneControllerParams(m=plant.m,g=plant.g,d=plant.d))
     output,input = role_groups(role)
-    dt == 0.01 || throw(ArgumentError("deployment uses the 100 Hz CAN catalog"))
+    dt == can_dt || throw(ArgumentError("deployment timestep must match can_dt"))
     if role == :plant
         model = Plant(DP.init_integrator(state=initial_state,parameters=plant,dt=dt))
         target = :plant
@@ -1457,12 +1454,11 @@ Model construction completes the binding stage; the runtime still begins inactiv
 
 The next function starts the model.
 
-#source("../../DroneExample/DroneExperiment.jl/src/Deployment.jl")
+#source("../SRTExperiments.jl/src/Deployment.jl")
 ```julia
-function run_model!(bus,role; stop=()->false, kwargs...)
+function run_model!(build_model,bus,role; stop=()->false, kwargs...)
     runtime = build_model(bus,role;kwargs...)
-    require_start = submit!(runtime,Request(bus.session,runtime.target,1,:start))
-    require_start == :pending || error("could not start model")
+    submit!(runtime,Request(bus.session,runtime.target,1,:start)) == :pending || error("could not start model")
     result = SystemSimulator.run!(runtime;stop)
     runtime.fault && error("model runtime faulted")
     result
@@ -1615,16 +1611,16 @@ When finished, interrupt the model process in terminal B first. The runtime atte
 = Configure the gateway and its direction of travel
 The exercise in @drone-exercise demonstrates that a model can run without the gateway process. To connect two independent sessions, the gateway uses separate transmit and receive routes. It reads a group published by its local model and writes the received copy of the remote model's output. It does not call either model's step function.
 
-#source("../../DroneExample/DroneExperiment.jl/src/DeploymentServices.jl")
+#source("../SRTExperiments.jl/src/Deployment.jl")
 ```julia
-function gateway_routes(bus,role; limits=DEFAULT_LIMITS)
+function gateway_routes(bus,role; role_groups, state_catalog, command_catalog, limits)
     output,input = role_groups(role)
     if role == :plant
-        tx = SRTCANGateway.TransmitRoute(bus,output,STATE_OUTPUT_MESSAGES)
-        rx = SRTCANGateway.ReceiveRoute(bus,input,:gateway,COMMAND_CATALOG;limits)
+        tx = SRTCANGateway.TransmitRoute(bus,output,state_catalog)
+        rx = SRTCANGateway.ReceiveRoute(bus,input,:gateway,command_catalog;limits)
     else
-        tx = SRTCANGateway.TransmitRoute(bus,output,COMMAND_CATALOG;limits)
-        rx = SRTCANGateway.ReceiveRoute(bus,input,:gateway,STATE_OUTPUT_MESSAGES)
+        tx = SRTCANGateway.TransmitRoute(bus,output,command_catalog;limits)
+        rx = SRTCANGateway.ReceiveRoute(bus,input,:gateway,state_catalog)
     end
     tx,rx
 end

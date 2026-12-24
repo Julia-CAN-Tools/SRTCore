@@ -71,6 +71,9 @@ physical = Float64(raw) * sig.scaling + sig.offset  # 512.0 RPM
     return extract_bits(data_g, startbit_g, sig.length)
 end
 
+"""
+Accumulate payload bytes in little-endian order into a UInt64.
+"""
 @inline function _accumulate_bytes(iter)::UInt64
     value = UInt64(0)
     i = 0
@@ -115,6 +118,10 @@ function data_to_int(data::AbstractVector{<:Integer})
     return _accumulate_bytes(data)
 end
 
+"""
+Convert an eight-byte payload to a UInt64 in little-endian byte order. Vector input must
+contain exactly eight bytes.
+"""
 function data_to_int(data::NTuple{8,<:Integer})
     return _accumulate_bytes(data)
 end

@@ -25,11 +25,18 @@ mutable struct BatchRing
     tail::Threads.Atomic{Int}
     dropped::Threads.Atomic{Int}
 end
+"""
+Allocate a telemetry ring for n fields and capacity usable rows, reserving one extra row to
+distinguish full from empty.
+"""
 function BatchRing(n, capacity)
     k = capacity + 1
     return BatchRing([zeros(n) for _ in 1:k], zeros(UInt64,k), zeros(k), zeros(Int,k),
                      Threads.Atomic{Int}(1), Threads.Atomic{Int}(1), Threads.Atomic{Int}(0))
 end
+"""
+Return the next circular telemetry row index, wrapping to one.
+"""
 _next_row(r, i) = i == length(r.data) ? 1 : i + 1
 
 mutable struct V2Server
@@ -55,6 +62,10 @@ end
 
 # Only strings require escaping in this fixed JSON layout. Numeric values
 # are validated before serialization. Keep JSON dependencies out of the runtime.
+"""
+Serialize a bounded valid string as a JSON string literal, escaping control characters,
+quotes and backslashes. Throw for invalid or oversized strings.
+"""
 function _quoted(s::AbstractString)
     isvalid(s) && ncodeunits(s) <= 256 || throw(ArgumentError("invalid metadata string"))
     io = IOBuffer()
@@ -70,6 +81,10 @@ function _quoted(s::AbstractString)
     return String(take!(io))
 end
 
+"""
+Validate monitor metadata and writable fields, build schema bytes and allocate
+request/telemetry storage. Reject duplicate signal IDs, invalid bounds and oversized queues.
+"""
 function _v2_server(mc, period, stride, names, writable, params)
     n = length(names)
     _validate_names(names)
@@ -110,8 +125,15 @@ function _v2_server(mc, period, stride, names, writable, params)
         mc.batch_size, BatchRing(n,capacity), zeros(UInt64,3), zeros(3), averages, zeros(n), 0)
 end
 
+"""
+Return the number of committed telemetry rows currently available in the ring.
+"""
 _available(r) = mod(r.head[] - r.tail[], length(r.data))
 
+"""
+Copy a sample and its session/step/time into the producer-owned ring slot. Drop and count a
+row when full; wake the writer once a batch is available.
+"""
 function _enqueue_sample!(mon, v, frame, session, step, time)
     r = v.ring
     i = r.head[]
@@ -130,6 +152,10 @@ function _enqueue_sample!(mon, v, frame, session, step, time)
     return nothing
 end
 
+"""
+Accumulate configured averages and publish eligible decimated samples through the triple
+buffer or batch ring. Reset averaging state after each eligible publication.
+"""
 function _publish_v2!(mon, v, frame, session, step, time, eligible)
     for i in v.averages
         v.sums[i] += frame[i]
@@ -153,6 +179,11 @@ end
 
 # Copy before releasing each ring slot. The control task never touches
 # this writer-owned staging buffer, even when a socket write stalls.
+"""
+Copy a contiguous same-session, stride-consistent batch into writer-owned payload storage.
+Retire consumed ring rows and return first step/time/count, or nothing when insufficient
+data remains.
+"""
 function _collect_batch!(v, session, stride, payload)
     r = v.ring
     while r.tail[] != r.head[] && r.sessions[r.tail[]] != session
@@ -173,6 +204,10 @@ function _collect_batch!(v, session, stride, payload)
     return first_step, first_time, count
 end
 
+"""
+Drain available batches to the current output socket. Convert payloads to wire byte order
+and disconnect only the failed client on write errors.
+"""
 function _send_batches!(mon,v,payload)
     while !mon.closed[]
         sock, session = @lock mon.out_lock (mon.out_client, mon.session[])
@@ -192,6 +227,11 @@ function _send_batches!(mon,v,payload)
     end
 end
 
+"""
+Read and validate a complete V2 command, enqueue acceptable requests and return the request
+plus newest seen ID. Mark stale, duplicate, invalid and full requests with protocol
+statuses.
+"""
 function _read_request!(sock, v, session, last)
     schema = _le(sock,UInt64)
     supplied = _le(sock,UInt64)
@@ -222,6 +262,7 @@ function _read_request!(sock, v, session, last)
             push!(entries,field.slot => value)
         end
     end
+    # Consume the full bounded request before replying, even when validation rejects it.
     status = stale ? 3 : duplicate ? 4 : valid ? 0 : 2
     request = V2Request(session,id,op,entries,Threads.Atomic{UInt8}(status))
     if status == 0 && !try_push!(v.requests,request)
@@ -232,6 +273,10 @@ end
 
 # A separate reply task permits pipelining. Backpressure affects this
 # connection only. The control task writes a status byte and never waits.
+"""
+Wait for queued request results and write replies on this control connection. End on session
+retirement or shutdown and close the reply channel on exit.
+"""
 function _reply_loop(mon,sock,session,replies)
     try
         for request in replies
@@ -247,6 +292,10 @@ function _reply_loop(mon,sock,session,replies)
     end
 end
 
+"""
+Read ordered requests for one control session while a separate task writes replies. Close
+the channel, disconnect and join the sender on exit.
+"""
 function _read_v2_session!(mon,sock,session)
     replies = Channel{V2Request}(length(mon.v2.requests.storage))
     sender = @async _reply_loop(mon,sock,session,replies)

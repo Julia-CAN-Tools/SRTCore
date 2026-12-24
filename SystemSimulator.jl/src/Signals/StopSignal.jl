@@ -9,6 +9,9 @@ mutable struct StopSignal
     flag::Threads.Atomic{Bool}
 end
 
+"""
+Create a cleared atomic stop flag shared by cooperating tasks.
+"""
 StopSignal() = StopSignal(Threads.Atomic{Bool}(false))
 
 """

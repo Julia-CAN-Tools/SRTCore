@@ -17,21 +17,42 @@ mutable struct HistoryBuffer <: AbstractVector{Float64}
     total::UInt64
 end
 
+"""
+Allocate bounded chronological history storage with positive capacity, initially empty.
+"""
 HistoryBuffer(capacity::Int) = begin
     capacity > 0 || throw(ArgumentError("history capacity must be positive"))
     HistoryBuffer(Vector{Float64}(undef, capacity), 1, 0, UInt64(0))
 end
 
+"""
+Declare linear indexing for the chronological history vector interface.
+"""
 Base.IndexStyle(::Type{HistoryBuffer}) = IndexLinear()
+"""
+Return the one-dimensional shape of currently retained history.
+"""
 Base.size(history::HistoryBuffer) = (history.count,)
+"""
+Return the number of stored signal values or retained history samples.
+"""
 Base.length(history::HistoryBuffer) = history.count
 
+"""
+Return a signal value by slot/name, or a retained history value by chronological index. Name
+and history lookups validate their bounds; signal integer slots are intended to be
+prevalidated.
+"""
 function Base.getindex(history::HistoryBuffer, index::Int)
     checkbounds(history, index)
     physical = mod1(history.first + index - 1, length(history.data))
     return @inbounds history.data[physical]
 end
 
+"""
+Append a Float64 history value, overwriting the oldest retained value when full. Advance the
+lifetime sample counter and return the history buffer.
+"""
 function Base.push!(history::HistoryBuffer, value::Float64)
     capacity = length(history.data)
     if history.count < capacity
@@ -76,6 +97,10 @@ mutable struct TcpClient
     reader_task::Union{Task, Nothing}
 end
 
+"""
+Allocate client connection state and bounded signal histories. Configure zero ports to
+disable a direction; connection attempts happen separately.
+"""
 function TcpClient(; host="localhost", stream_port=9101, param_port=9100, maxlen=3000)
     return TcpClient(
         host, stream_port, param_port, nothing, nothing,
@@ -86,11 +111,17 @@ function TcpClient(; host="localhost", stream_port=9101, param_port=9100, maxlen
     )
 end
 
+"""
+Request a telemetry connection asynchronously and return the current stream socket when available.
+"""
 function connect_stream!(client::TcpClient)
     _connect_side!(client, false)
     return nothing
 end
 
+"""
+Request a control connection asynchronously and return the current parameter socket when available.
+"""
 function connect_params!(client::TcpClient)
     _connect_side!(client, true)
     return nothing
@@ -98,6 +129,10 @@ end
 
 # Reserve a socket synchronously, before scheduling network work. A queued
 # submission or connector can therefore never silently follow a reconnect.
+"""
+Return an active socket or schedule one connection attempt for the selected direction.
+Return nothing while disabled, closed or connecting.
+"""
 function _request_connection!(client, parameters)
     port = parameters ? client.param_port : client.stream_port
     port == 0 && return nothing
@@ -112,6 +147,10 @@ function _request_connection!(client, parameters)
     end
 end
 
+"""
+Attempt a TCP connection for one direction, then perform its handshake. Clear connecting
+state on completion and retire failed sockets.
+"""
 function _connect_side!(client, parameters)
     sock = _request_connection!(client, parameters)
     isnothing(sock) && return false
@@ -122,6 +161,10 @@ function _connect_side!(client, parameters)
     return @lock client.lock (parameters ? client.param_sock : client.stream_sock) === sock
 end
 
+"""
+Validate a candidate socket's V2 schema and install it only if the client still expects that
+connection. Start the corresponding reader task and retire obsolete sockets.
+"""
 function _handshake!(client, parameters, port, sock)
     installed = false
     try
@@ -167,6 +210,10 @@ function ensure_connected!(client::TcpClient)
     return _connect_side!(client, false)
 end
 
+"""
+Watch acknowledgements for a control socket and detach that socket on failure without
+removing a newer replacement.
+"""
 function _watch_params!(client, sock, v)
     try
         _watch_replies!(sock,v)
@@ -181,6 +228,10 @@ function _watch_params!(client, sock, v)
     end
 end
 
+"""
+Read telemetry batches, update bounded histories and track missing steps under the client
+lock. Detach the failing socket on malformed or disconnected input.
+"""
 function _reader_loop!(client::TcpClient, sock, v::V2Connection)
     names = v.names
     n = length(names)
@@ -220,6 +271,10 @@ function send_params!(client::TcpClient, params::Dict{String,Float64};
     return _submit!(client,params,session,0)
 end
 
+"""
+Serialize one control submission under the send lock against the expected socket. Return
+false if the session changed or the V2 operation was not applied.
+"""
 function _submit!(client,params,session,op)
     lock(client.send_lock) do
         isnothing(session) && return false

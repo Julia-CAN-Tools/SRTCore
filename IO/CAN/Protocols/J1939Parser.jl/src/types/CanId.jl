@@ -48,6 +48,10 @@ struct CanId
     ps::UInt8
     sa::UInt8
 
+    """
+    Construct a J1939 identifier from raw bits or validated priority/PF/PS/source fields.
+    The zero-argument form uses raw zero.
+    """
     function CanId(priority::UInt8, edp::UInt8, dp::UInt8, pf::UInt8, ps::UInt8, sa::UInt8)
         priority <= 7 || throw(ArgumentError(
             "CanId: priority must be 0-7, got $priority"))
@@ -59,6 +63,10 @@ struct CanId
     end
 
     # Raw bit-decode — bit extraction always produces valid values, skip validation
+    """
+    Construct a J1939 identifier from raw bits or validated priority/PF/PS/source fields.
+    The zero-argument form uses raw zero.
+    """
     @inline function CanId(rawid::Integer)
         r = UInt32(rawid)
         return new(
@@ -88,8 +96,15 @@ function CanId(priority::Integer, pf::Integer, ps::Integer, sa::Integer)
 end
 
 
+"""
+Construct a J1939 identifier from raw bits or validated priority/PF/PS/source fields. The
+zero-argument form uses raw zero.
+"""
 CanId() = CanId(UInt32(0))
 
+"""
+Write a readable representation of this CAN value to io for inspection.
+"""
 function Base.show(io::IO, canid::CanId)
     println(io)
     println(io, "---------------------")

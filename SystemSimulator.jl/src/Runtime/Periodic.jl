@@ -1,6 +1,15 @@
 export run_periodic!, run!
 
-"""Absolute deadlines. Missed releases are counted and skipped."""
+"""
+    run_periodic!(tick, stop, period_ns::UInt64; epoch=monotonic_ns())
+
+Call tick(step, actual_release_ns) against absolute monotonic deadlines until stop()
+returns true. period_ns must be positive; epoch is in monotonic nanoseconds.
+Yield while early and skip missed releases rather than running catch-up ticks.
+Return (; missed, worst), where missed counts skipped releases and worst is the
+maximum lateness relative to the deadline considered before skipping, in nanoseconds.
+Exceptions from tick or stop propagate to the caller, which owns cleanup.
+"""
 function run_periodic!(tick,stop,period_ns::UInt64;epoch=monotonic_ns())
     period_ns > 0 || throw(ArgumentError("period"))
     k = missed = worst = UInt64(0)

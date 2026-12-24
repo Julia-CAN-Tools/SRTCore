@@ -46,6 +46,10 @@ struct Signal
     scaling::Float64
     offset::Float64
 
+    """
+    Construct a CAN signal with one-based byte/bit positions and physical scaling/offset.
+    Require the field to fit 64 bits; the no-argument constructor creates an empty sentinel.
+    """
     function Signal(name::AbstractString, start_byte::Integer, start_bit::Integer,
                     length::Integer, scaling::Real, offset::Real)
         isempty(name) && throw(ArgumentError("Signal name must not be empty"))
@@ -63,11 +67,18 @@ struct Signal
                    Float64(scaling), Float64(offset))
     end
 
+    """
+    Construct a CAN signal with one-based byte/bit positions and physical scaling/offset.
+    Require the field to fit 64 bits; the no-argument constructor creates an empty sentinel.
+    """
     function Signal()
         return new("", UInt8(0), UInt8(0), UInt8(0), 1.0, 0.0)
     end
 end
 
+"""
+Write a readable representation of this CAN value to io for inspection.
+"""
 function Base.show(io::IO, sig::Signal)
     println(io)
     println(io, "----------------------")

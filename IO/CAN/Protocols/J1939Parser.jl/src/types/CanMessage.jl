@@ -43,6 +43,10 @@ struct CanMessage <: AbstractCanMessage
     canid::CanId
     signals::Vector{Signal}
 
+    """
+    Construct a named J1939 catalog entry from a CanId and a copied signal vector, rejecting
+    duplicate signal names. The no-argument constructor creates an empty sentinel.
+    """
     function CanMessage(name::AbstractString, canid::CanId, signals::Vector{Signal})
         seen = Set{String}()
         for sig in signals
@@ -53,11 +57,18 @@ struct CanMessage <: AbstractCanMessage
         return new(String(name), canid, copy(signals))
     end
 
+    """
+    Construct a named J1939 catalog entry from a CanId and a copied signal vector, rejecting
+    duplicate signal names. The no-argument constructor creates an empty sentinel.
+    """
     function CanMessage()
         return new("", CanId(), Signal[])
     end
 end
 
+"""
+Write a readable representation of this CAN value to io for inspection.
+"""
 function Base.show(io::IO, msg::CanMessage)
     println(io)
     println(io, "=== CanMessage: ", msg.name, " ===")

@@ -69,9 +69,19 @@ Base.@kwdef struct AppConfig
 end
 
 # Preserve the positional constructors from before endpoint routing.
+"""
+Construct a trace using the default endpoint for the compatibility positional API.
+"""
 TraceDef(signal,label,color,linestyle,mode) = TraceDef(:default,signal,label,color,linestyle,mode)
+"""
+Construct a parameter definition using the default endpoint for the compatibility positional API.
+"""
 ParamDef(key,label,lo,hi,step,value,kind,options,group) =
     ParamDef(:default,key,label,lo,hi,step,value,kind,options,group)
+"""
+Construct application configuration from the legacy positional fields, retaining defaults
+for newer settings.
+"""
 AppConfig(title,port,stream,param,params,plots,reset,interval,points,width,extra,builder) =
     AppConfig(title,port,stream,param,params,plots,EndpointConfig[],ExperimentConfig(),
               reset,interval,points,width,extra,builder)

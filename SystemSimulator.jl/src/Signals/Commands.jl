@@ -4,6 +4,10 @@ export command_groups, CommandClient, issue!, poll_ack!, wait_ack!
 # One outstanding transaction keeps a latest-value transport lossless for commands.
 const OPERATIONS = (:parameters,:start,:stop,:reset)
 const RESULTS = (:applied,:rejected,:fault,:expired)
+"""
+Build request and acknowledgement signal groups for a target and ordered parameter names.
+Request IDs travel in record metadata, not Float64 payload slots.
+"""
 function command_groups(target,names)
     fields = ["operation"]
     for name in names
@@ -20,11 +24,20 @@ mutable struct CommandClient{W,R}
     id::UInt64
     pending::Bool
 end
+"""
+Claim the target's coordinator request writer and bind its acknowledgement reader. Permit
+one outstanding transaction at a time.
+"""
 function CommandClient(bus,target)
     w = bind_writer(bus,Symbol(target,:_request),:coordinator)
     r = bind_reader(bus,Symbol(target,:_ack))
     CommandClient(w,r,SignalBuffer(w),SignalBuffer(r),UInt64(0),false)
 end
+"""
+Validate and publish an operation with optional parameter slot/value entries. Return
+:pending on publication or a rejection/full/fault status; reserve the transaction slot until
+acknowledged.
+"""
 function issue!(c::CommandClient,op,entries=())
     c.pending && return :full
     index = findfirst(==(op),OPERATIONS)
@@ -46,6 +59,10 @@ function issue!(c::CommandClient,op,entries=())
     c.pending = true
     :pending
 end
+"""
+Poll the outstanding command and return its decoded result, :pending or :idle. Reject
+mismatched IDs and malformed status codes as :fault.
+"""
 function poll_ack!(c::CommandClient)
     c.pending || return :idle
     result = read_snapshot!(c.status,c.replies)
@@ -56,6 +73,10 @@ function poll_ack!(c::CommandClient)
     c.pending = false
     RESULTS[Int(code)]
 end
+"""
+Yield for an acknowledgement up to timeout seconds. Return :timeout without freeing the
+pending slot, because the remote operation may still complete.
+"""
 function wait_ack!(c::CommandClient,timeout)
     isfinite(timeout) && timeout > 0 || throw(ArgumentError("timeout"))
     start = monotonic_ns()

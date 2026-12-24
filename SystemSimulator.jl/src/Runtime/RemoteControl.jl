@@ -22,6 +22,10 @@ function RemoteControl(rt;max_age_ns=1_000_000_000)
     RemoteControl(r,w,SignalBuffer(r),SignalBuffer(w),req,false)
 end
 
+"""
+Decode operation and parameter-presence flags from buf into the reusable request. Return
+false for malformed fields; entries may be partially changed on failure.
+"""
 function decode_request!(req,buf)
     index = buf[1]
     isinteger(index) && 1 <= index <= length(OPERATIONS) || return false
@@ -36,6 +40,10 @@ function decode_request!(req,buf)
     (req.operation == :parameters) != isempty(req.entries)
 end
 
+"""
+Read and process at most one remote request unless a reply is pending. Return whether a
+request was handled; inhibit the runtime on a failed request transport.
+"""
 function receive_request!(rt,port,k,t)
     port.pending && return false
     bus_status(rt.bus) == SNAPSHOT_OK || (inhibit!(rt); return false)
@@ -70,6 +78,7 @@ function remote_tick!(rt,port,k,t;kwargs...)
         port.status[1] = something(findfirst(==(status),RESULTS),3)
         port.pending = true
     end
+    # Retain a busy acknowledgement; reapplying its request would duplicate model changes.
     if port.pending
         status = publish!(port.replies,port.status,port.request.id,t)
         status == SNAPSHOT_OK && (port.pending = false)

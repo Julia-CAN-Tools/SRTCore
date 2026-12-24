@@ -165,6 +165,11 @@ function build_sidebar(
     send_error = Observable("")
     push!(sidebar_children, DOM.div(send_error; role="alert"))
 
+    """
+    Collect current sidebar widget values, apply the optional parameter builder and submit
+    updates or a lifecycle command asynchronously. Report failures through the sidebar error
+    observable.
+    """
     function sync_params!(command=nothing, changed=nothing)
         if client isa ExperimentCoordinator
             isnothing(command) && return # Stage edits until Start or Reset.
@@ -324,6 +329,10 @@ end
 dashboard_layout(sidebar, body) =
     DOM.div(GLOBAL_CSS, DOM.div(sidebar, body; class="srt-main"))
 
+"""
+Update dashboard status text and CSS observables from the client's latest lifecycle state or
+the coordinator's transition status.
+"""
 function update_status_obs!(co::ExperimentCoordinator, label, css)
     details = map(co.endpoints) do e
         c = co.clients[e.name]

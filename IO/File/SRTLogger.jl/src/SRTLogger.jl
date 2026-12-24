@@ -15,6 +15,10 @@ function run_logger!(reader,path;stop=()->false)
     drain_history!(reader,path,nothing;timeout=Inf,stop)
 end
 
+"""
+Drain valid history rows to CSV and record every consumed record in a companion .index file.
+Return row, drop, invalid and completion counts; always close the CSV handle.
+"""
 function drain_history!(reader,path,last_sequence;timeout,stop)
     sample = SignalBuffer(reader)
     logger = Logger(path,1,signal_names(sample))

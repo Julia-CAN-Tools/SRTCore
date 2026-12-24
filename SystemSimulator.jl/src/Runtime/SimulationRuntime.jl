@@ -9,8 +9,15 @@ mutable struct Request
     issued::UInt64
     @atomic status::Symbol
 end
+"""
+Create a pending request for a session and target, copying slot/value entries and recording
+monotonic issue time. IDs must be nonzero when submitted.
+"""
 Request(session,target,id,op,entries=Pair{Int,Float64}[]) =
     Request(session,target,id,op,copy(entries),monotonic_ns(),:pending)
+"""
+Read the request status atomically without consuming or waiting for it.
+"""
 acknowledge(req) = @atomic req.status
 
 struct InputBinding{R}
@@ -42,6 +49,11 @@ end
 
 # Bind and allocate all signal storage before the first tick. The model owns
 # exactly one output group; each input binding has an independent read cursor.
+"""
+Bind model inputs, outputs and optional parameter publication to a bus and allocate tick
+storage. Require positive finite dt in seconds and unique input names; the runtime starts
+inactive.
+"""
 function SimulationRuntime(system::AbstractSystem,bus,target,groups::Tuple,output,dt;
                            max_age_ns=typemax(UInt64),max_skew_ns=typemax(UInt64),
                            parameter_group=nothing,capacity=32)
@@ -67,7 +79,15 @@ function SimulationRuntime(system::AbstractSystem,bus,target,groups::Tuple,outpu
     rt
 end
 
+"""
+Latch runtime inhibition atomically. Subsequent ticks publish invalid zero output; this
+operation does not clear itself.
+"""
 inhibit!(rt::SimulationRuntime) = (rt.inhibited[] = true)
+"""
+Queue a pending request after checking session, target and nonzero ID. Return its atomic
+status; reject mismatched requests and mark queue overflow as :full.
+"""
 function submit!(rt,req)
     acknowledge(req) == :pending || return acknowledge(req)
     if req.session != rt.bus.session || req.target != rt.target || req.id == 0
@@ -81,6 +101,10 @@ end
 """Opt in only when the model can reinitialize all state while inactive."""
 reset_model!(::AbstractSystem,params) = false
 
+"""
+Apply one lifecycle or parameter request at step k and time t. Return :applied, :rejected or
+:fault; validate the complete parameter candidate before committing it.
+"""
 function apply!(rt,req,k,t)
     if req.operation == :stop
         rt.active = false
@@ -97,6 +121,7 @@ function apply!(rt,req,k,t)
         return :applied
     elseif req.operation == :parameters
         isempty(req.entries) && return :rejected
+        # Stage the entire patch: one invalid entry must not partly update live parameters.
         sync_values!(rt.candidate,rt.params)
         for (i,v) in req.entries
             1 <= i <= length(rt.params) && isfinite(v) || return :rejected
@@ -114,13 +139,21 @@ function apply!(rt,req,k,t)
 end
 
 # Single sequencer, single consumer. Retain the newest result for retry.
+"""
+Consume at most one queued request at the model tick boundary. Leave the queue untouched when empty.
+"""
 function service!(rt,k,t)
     req = try_pop!(rt.queue)
     isnothing(req) && return
     process_request!(rt,req,k,t)
 end
 
+"""
+Apply a new request and publish its atomic result. Reuse the newest result for an equal ID,
+expire older IDs and latch model faults on application errors.
+"""
 function process_request!(rt,req,k,t)
+    # Retrying the newest ID returns its result without repeating side effects.
     if req.id <= rt.last_id
         @atomic req.status = req.id == rt.last_id ? rt.last_result : :expired
         return
@@ -140,6 +173,10 @@ end
 
 # Read every input into scratch first. Only commit a complete, valid set to the
 # model buffer. Offline lockstep checks step numbers; live scheduling uses age.
+"""
+Read all input bindings into scratch storage and commit only a complete valid set. Return a
+bus status; enforce expected step when supplied and maximum acquisition skew in nanoseconds.
+"""
 function gather!(rt,expected)
     lo,hi = typemax(UInt64),UInt64(0)
     for binding in rt.bindings
@@ -156,6 +193,11 @@ function gather!(rt,expected)
     SNAPSHOT_OK
 end
 
+"""
+Service one request, gather inputs, execute a healthy active model and publish output.
+Return the input or publication status; failures publish invalid zero and model exceptions
+latch a fault. k is a logical step and t is seconds.
+"""
 function tick!(rt::SimulationRuntime,k,t;expected=k,output_step=k,output_time=t,allow_missing=false)
     service!(rt,k,t)
     status = rt.active && !rt.inhibited[] && !rt.fault ? gather!(rt,expected) : INVALID

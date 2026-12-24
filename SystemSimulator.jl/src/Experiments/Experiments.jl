@@ -1,11 +1,26 @@
 export lockstep, worker, require_ok
 
+"""
+Return nothing for SNAPSHOT_OK; throw an experiment error for any other bus status.
+"""
 require_ok(status) = status == SNAPSHOT_OK ? nothing : error("experiment failed: $status")
 
 # An offline coordinator can expose paired samples to any application callback.
+"""
+Invoke the optional observation callback with step, simulation time, state and command
+buffers. Passing nothing disables observation; callbacks must copy values they retain.
+"""
 observe!(::Nothing,k,t,x,u) = nothing
+"""
+Invoke the optional observation callback with step, simulation time, state and command
+buffers. Passing nothing disables observation; callbacks must copy values they retain.
+"""
 observe!(callback,k,t,x,u) = callback(k,t,x,u)
 
+"""
+Yield until reader r supplies exactly step k into dst. Throw on timeout in seconds, a bus
+fault, an unexpected step, or worker exit without the requested sample.
+"""
 function await_step!(dst,r,k,timeout,process=nothing)
     start = monotonic_ns()
     while true
@@ -27,6 +42,10 @@ end
 
 # The initiating process sends trusted startup configuration through stdin.
 # Only the bus carries model data after startup.
+"""
+Read trusted startup configuration from stdin, attach to the experiment bus and execute the
+controller factory once per clock entry. Always close the attachment.
+"""
 function worker(make_controller)
     registry,path,session,clock,settings,timeout = deserialize(stdin)
     bus = attach_bus(path,registry,session)
@@ -43,6 +62,10 @@ function worker(make_controller)
     end
 end
 
+"""
+Start a Julia worker in the active project, passing serialized configuration through a
+finite stdin stream. Return the process without waiting for completion.
+"""
 function launch(entry,config)
     project = dirname(Base.active_project())
     cmd = `$(Base.julia_cmd()) --startup-file=no --project=$project -e $entry`
@@ -55,7 +78,21 @@ function launch(entry,config)
     end
 end
 
-"""The plant callback publishes x0 during setup, then advances only on command k."""
+"""
+    lockstep(registry, clock, settings, make_plant, make_controller, entry;
+             mode=:mil, timeout=60.0, telemetry=nothing)
+
+Run a finite experiment on a nonempty, finite, strictly increasing clock in seconds.
+Factories bind models to the supplied bus and settings. The plant factory publishes
+x0 during setup; the plant then advances only after command k is available. MIL runs
+both factories locally; SIL starts a controller worker using entry in the active project.
+
+timeout bounds each peer wait in seconds. telemetry, when supplied, receives
+(k, time, state_buffer, command_buffer) after a matching pair is available; copy any
+values retained beyond the callback. Return (; time=clock, samples), with state rows
+followed by command rows and one column per clock entry. Close the bus and retire
+any worker on success or failure; unexpected steps and worker failures throw.
+"""
 function lockstep(registry,clock,settings,make_plant,make_controller,entry;
                   mode=:mil,timeout=60.0,telemetry=nothing)
     mode in (:mil,:sil) || throw(ArgumentError("expected :mil or :sil"))

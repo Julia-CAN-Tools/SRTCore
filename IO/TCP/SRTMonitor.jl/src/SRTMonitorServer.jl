@@ -34,6 +34,10 @@ mutable struct TcpMonitor
     closed::Threads.Atomic{Bool}
 end
 
+"""
+Validate monitor schema and sampling options, open enabled listening ports and allocate
+transport buffers. Zero disables a direction; cleanup partially opened resources on failure.
+"""
 function TcpMonitor(
     host::AbstractString,
     in_port::Integer,
@@ -77,6 +81,10 @@ function TcpMonitor(
     )
 end
 
+"""
+Accept clients for one direction and complete their header before replacing the active
+socket. Retire the previous connection and interrupt pending handshakes on shutdown.
+"""
 function _monitor_accept_loop!(mon::TcpMonitor, side::Symbol)
     server = side === :in ? mon.in_server : mon.out_server
     lck = side === :in ? mon.in_lock : mon.out_lock
@@ -143,6 +151,10 @@ function _monitor_accept_loop!(mon::TcpMonitor, side::Symbol)
     return nothing
 end
 
+"""
+Detach failed only if it is still the active socket for side, preserving a newer replacement
+connection. Retire the session and interrupt blocked socket operations.
+"""
 function _monitor_disconnect!(mon::TcpMonitor, side::Symbol, failed)
     lck = side === :in ? mon.in_lock : mon.out_lock
     lock(lck)
@@ -165,6 +177,10 @@ function _monitor_disconnect!(mon::TcpMonitor, side::Symbol, failed)
     _interrupt_socket!(failed)
 end
 
+"""
+Read validated commands from the current control session until stopped or closed. Disconnect
+failed sessions and wait for a replacement.
+"""
 function monitor_reader_loop(mon::TcpMonitor, stop_signal::StopSignal)
     @info "Monitor reader started" params = mon.param_names
     while !mon.closed[] && !stop_requested(stop_signal)
@@ -203,6 +219,10 @@ const _SLOT = 3
 
 # Session changes can interrupt an old reply task waiting for a control
 # step. They never take the producer's lock or suppress a telemetry wake.
+"""
+Wake pending reply waiters under the session shutdown lock. Never acquire the telemetry
+producer lock.
+"""
 function _wake_session!(mon,v)
     @lock v.session_lock begin
         mon.closed[] || ccall(:uv_async_send, Cint, (Ptr{Cvoid},), v.reply_ready)
@@ -210,6 +230,10 @@ function _wake_session!(mon,v)
     return nothing
 end
 
+"""
+Attempt a nonblocking libuv wake while protecting the async handle from shutdown. Skip the
+wake when the shutdown lock is busy.
+"""
 function _wake_writer!(mon, flag=mon.monitorflag)
     # Only shutdown competes for this lock. Protect the libuv handle until
     # the nonblocking send completes.
@@ -224,6 +248,10 @@ function _wake_writer!(mon, flag=mon.monitorflag)
     return nothing
 end
 
+"""
+Exchange producer and middle triple-buffer slots atomically, tagging the frame's session.
+Count overwritten unread frames and wake on the first fresh publication.
+"""
 function _publish_frame!(mon, session)
     mon.frame_sessions[mon.producer] = session
     old = Threads.atomic_xchg!(mon.middle, mon.producer | _FRESH)
@@ -237,6 +265,9 @@ function _publish_frame!(mon, session)
     return nothing
 end
 
+"""
+Acquire a fresh triple-buffer frame for the single consumer. Return false when none is pending.
+"""
 function _take_frame!(mon)
     mon.middle[] & _FRESH == 0 && return false
     old = Threads.atomic_xchg!(mon.middle, mon.consumer)
@@ -244,6 +275,10 @@ function _take_frame!(mon)
     return true
 end
 
+"""
+Wait for telemetry wakes and send current-session frames or batches until stopped. Socket
+failure retires that client; transport work stays off the producer path.
+"""
 function monitor_writer_loop(mon::TcpMonitor, stop_signal::StopSignal)
     v = mon.v2
     batched = v.batch > 1
@@ -281,6 +316,10 @@ function monitor_writer_loop(mon::TcpMonitor, stop_signal::StopSignal)
     return nothing
 end
 
+"""
+Mark the monitor closed, close listeners and wake handles, interrupt active/pending sockets
+and join service tasks. Return nothing after shutdown completes.
+"""
 function close_monitor!(mon::TcpMonitor)
     Threads.atomic_xchg!(mon.closed, true)
     @lock mon.wake_lock begin

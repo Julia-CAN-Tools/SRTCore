@@ -12,6 +12,10 @@ mutable struct ExperimentCoordinator
     closed::Bool
 end
 
+"""
+Validate coordinated endpoint names, ports and timing and allocate one TCP client per
+endpoint. Connections are established separately; start in Idle state.
+"""
 function ExperimentCoordinator(endpoints, config=ExperimentConfig())
     config.synchronized || throw(ArgumentError("named endpoints require coordination"))
     all(x -> isfinite(x) && x > 0, (config.timeout,config.duration,config.stale_after)) ||
@@ -31,6 +35,10 @@ function ExperimentCoordinator(endpoints, config=ExperimentConfig())
     ExperimentCoordinator(endpoints,clients,config,ReentrantLock(),:Idle,0,0,Dict(),false,false)
 end
 
+"""
+Request asynchronous connection attempts for enabled client endpoints. Reuse active
+connections and avoid duplicate in-flight attempts.
+"""
 function ensure_connected!(co::ExperimentCoordinator)
     co.closed && return
     for c in values(co.clients), side in (true,false)
@@ -38,14 +46,30 @@ function ensure_connected!(co::ExperimentCoordinator)
     end
 end
 
+"""
+Return whether the endpoint has received telemetry within the coordinator's stale_after
+interval in seconds.
+"""
 _fresh(co,c) = connection_health(c; stale_after=co.config.stale_after).fresh
+"""Return whether every requested field exactly matches the latest telemetry value."""
 _matches(c,fields) = all(get_latest(c,k) == v for (k,v) in fields)
+"""
+Return the current control and telemetry socket pair used to detect endpoint replacement.
+"""
 _session(c) = (c.param_sock,c.stream_sock)
+"""
+Return whether coordination is uncancelled and every endpoint remains fresh on its captured
+socket pair.
+"""
 function _valid(co)
     !co.cancel && all(_fresh(co,c) && _session(c) == co.sessions[name]
                       for (name,c) in co.clients)
 end
 
+"""
+Wait up to the configured timeout for predicate while monitoring endpoint freshness and
+session identity. Return false on cancellation or invalidation.
+"""
 function _await(predicate,co)
     timedwait(() -> !_valid(co) || predicate(),co.config.timeout; pollint=0.01) == :ok &&
         _valid(co) && predicate()
@@ -53,6 +77,11 @@ end
 
 # A stop is best effort on every reachable control socket, even if telemetry
 # is down. Require a post-ack sample before considering output safe.
+"""
+Attempt stop commands in reverse endpoint order and wait for fresh post-ack stopped
+telemetry. Return whether all endpoints confirmed; attempt every endpoint even after a
+failure.
+"""
 function _stop_all!(co)
     confirmed = true
     for e in Iterators.reverse(co.endpoints)
@@ -64,6 +93,10 @@ function _stop_all!(co)
             continue
         end
         before = c.received_ns
+        """
+        Return whether a fresh post-ack sample confirms this endpoint's stopped predicates
+        and running equals zero.
+        """
         stopped() = _fresh(co,c) && c.received_ns > before &&
                     (isnothing(previous) || something(get_latest(c,"stop_cmd"),0.0) > previous) &&
                     get_latest(c,"running") == 0 && _matches(c,e.stopped_when)
@@ -72,10 +105,16 @@ function _stop_all!(co)
     return confirmed
 end
 
+"""
+Validate patches and duration, capture sessions, assign a new experiment ID and reset every
+endpoint. Return true only after matching ready telemetry; then clear histories and advance
+generation.
+"""
 function _prepare!(co,patches,duration)
     isfinite(duration) && duration > 0 || return false
     all(in(keys(co.clients)),keys(patches)) || return false
     all(c -> _fresh(co,c),values(co.clients)) || return false
+    # Pin both sockets: reconnecting mid-transition must invalidate the preparation.
     co.sessions = Dict(name => _session(c) for (name,c) in co.clients)
     _valid(co) || return false
     id = maximum(c -> something(get_latest(c,"experiment_id"),NaN), values(co.clients))
@@ -106,12 +145,20 @@ function _prepare!(co,patches,duration)
             h.count = 0
         end
     end
+    # Plot cursors use generation to discard traces from the previous experiment.
     co.generation += 1
     return true
 end
 
+"""
+Return whether telemetry identifies this experiment as running and not faulted.
+"""
 _active(co,c) = _matches(c,("experiment_id"=>co.id,"running"=>1,"faulted"=>0))
 
+"""
+Start endpoints in configured order, requiring fresh active telemetry after each
+acknowledgement. Return false if any peer faults or session changes.
+"""
 function _start!(co)
     for e in co.endpoints
         c = co.clients[e.name]
@@ -153,6 +200,10 @@ end
 
 # Independent of browser refresh and session lifetime. The first completed
 # runtime ends the entire experiment even when simulation clocks drift.
+"""
+Check coordinator health independently of browser refresh. Stop all endpoints after
+completion, session loss or fault, updating status to Finished, Faulted or Unconfirmed.
+"""
 function supervise!(co)
     islocked(co.lock) && return
     if co.status == :Unconfirmed
@@ -175,6 +226,10 @@ function supervise!(co)
     end
 end
 
+"""
+Close this bus attachment or client and release its owned resources. Shared-bus creators
+invalidate and unlink their region; attachments do not retire the creator.
+"""
 function close!(co::ExperimentCoordinator)
     co.cancel = true
     lock(co.lock) do

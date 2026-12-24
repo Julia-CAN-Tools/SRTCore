@@ -1,0 +1,24 @@
+name = "SRTExperiments"
+uuid = "b25d8730-8a90-4f73-97ef-f12fe3cc061c"
+version = "0.1.0"
+
+[deps]
+SystemSimulator = "c7bcbf84-9101-467e-8fba-73742d6023ba"
+SRTLogger = "c78aa25c-f6ec-4eb9-b50f-2c8096b7d9ea"
+SRTMonitor = "2a30375e-5fe4-47e3-be63-3f4415f6e682"
+SRTCANGateway = "30aa0d12-9a46-4f70-a249-2d63fd7594d2"
+
+[sources]
+SystemSimulator = {path = "../SystemSimulator.jl"}
+SRTLogger = {path = "../IO/File/SRTLogger.jl"}
+SRTMonitor = {path = "../IO/TCP/SRTMonitor.jl"}
+SRTCANGateway = {path = "../IO/CAN/SRTCANGateway.jl"}
+
+[compat]
+julia = "1.12"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

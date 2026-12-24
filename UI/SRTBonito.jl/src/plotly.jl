@@ -11,6 +11,10 @@ mutable struct PlotlyPanelState
     updates::Observable{Any}
 end
 
+"""
+Translate a trace definition into an empty Plotly scatter trace with configured label, line
+and marker options.
+"""
 function _plotly_trace(trace::TraceDef)
     mode = if trace.mode === :scatter
         "markers"
@@ -36,6 +40,9 @@ function _plotly_trace(trace::TraceDef)
     return result
 end
 
+"""
+Build themed Plotly axes, legend and layout options, preserving user view state with the graph ID.
+"""
 function _plotly_layout(definition::PlotDef)
     axis_style = Dict{String,Any}(
         "gridcolor" => "rgba(255,255,255,0.08)",
@@ -58,6 +65,10 @@ function _plotly_layout(definition::PlotDef)
     )
 end
 
+"""
+Create a plot DOM element and per-panel cursor state, installing initialization and
+incremental-update JavaScript for the Bonito session. Return (element, state).
+"""
 function build_plotly_panel(session::Session, definition::PlotDef)
     element = DOM.div(; id=definition.graph_id, class="srt-plot-cell")
     traces = [_plotly_trace(trace) for trace in definition.traces]
@@ -116,6 +127,10 @@ function build_plotly_panel(session::Session, definition::PlotDef)
     return element, PlotlyPanelState(definition, zeros(UInt64,length(traces)), 0, updates)
 end
 
+"""
+Fetch new paired x/y history per trace and emit incremental Plotly updates. Reset cursors on
+experiment generation change; return false when there is nothing to send.
+"""
 function update_plotly_panel!(
     panel::PlotlyPanelState,
     client::Union{TcpClient,ExperimentCoordinator};

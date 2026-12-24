@@ -2,7 +2,16 @@ export TransmitRoute, ReceiveRoute, transmit!, receive!, run_gateway!, open_can,
 
 # A live gateway has separate TX and RX bindings. It never owns a model.
 # Device methods are also usable with an in-memory test transport.
-send_frame!(device::CI.SocketCanDriver, frame) = CI.write(device, frame.canid, frame.data; nonblocking=true)
+"""
+Write one extended CAN frame without waiting for socket write readiness. Propagate driver
+errors to the service caller.
+"""
+send_frame!(device::CI.SocketCanDriver, frame) = CI.write(device, frame.canid, frame.data;
+nonblocking=true)
+"""
+Poll a CAN device once and return a full extended data frame or nothing. Ignore short,
+remote-request and error frames.
+"""
 function read_frame!(device::CI.SocketCanDriver)
     raw = CI.read(device; timeout_ms=0)
     isnothing(raw) && return nothing
@@ -22,6 +31,9 @@ function open_can(interface::AbstractString; physical=false)
     CI.SocketCanDriver(String(interface))
 end
 
+"""
+Close the owned SocketCAN driver using its idempotent close operation.
+"""
 close_can(device::CI.SocketCanDriver) = CI.close(device)
 
 struct TransmitRoute{R}
@@ -33,6 +45,10 @@ struct TransmitRoute{R}
     command::Bool
 end
 
+"""
+Bind a source reader and compile frame plans before live transmission. max_age_ns sets
+freshness; supplying limits identifies a command route.
+"""
 function TransmitRoute(bus, group, catalog; max_age_ns=50_000_000, limits=nothing)
     reader = bind_reader(bus, group; max_age_ns)
     sample = SignalBuffer(reader)
@@ -40,6 +56,10 @@ function TransmitRoute(bus, group, catalog; max_age_ns=50_000_000, limits=nothin
     TransmitRoute(reader, sample, plans, low, high, limits !== nothing)
 end
 
+"""
+Encode and send every frame from the route's current sample. Return SNAPSHOT_OK after all
+sends; driver failures propagate.
+"""
 function send_sample!(route::TransmitRoute, device)
     for plan in route.plans
         send_frame!(device, encode(plan, route.sample))
@@ -47,6 +67,10 @@ function send_sample!(route::TransmitRoute, device)
     SNAPSHOT_OK
 end
 
+"""
+Send zero through a command route. Throw for a non-command route; this does not publish a
+fresh received bus sample.
+"""
 function zero!(route::TransmitRoute, device)
     route.command || throw(ArgumentError("not a command route"))
     fill!(route.sample, 0.0)
@@ -83,6 +107,10 @@ mutable struct ReceiveRoute{W}
     epoch::UInt64
 end
 
+"""
+Claim a received group's writer and allocate ordered frame assembly state. Require a
+positive window_ns and a complete catalog; limits clamp decoded values.
+"""
 function ReceiveRoute(bus, group, owner, catalog; limits=nothing, window_ns=5_000_000)
     window_ns > 0 || throw(ArgumentError("receive window"))
     writer = bind_writer(bus, group, owner)
@@ -131,7 +159,15 @@ function receive!(route::ReceiveRoute, frame; stamp=monotonic_ns())
              timestamp_ns=route.first_stamp)
 end
 
+"""
+Configure exact extended-ID SocketCAN filters for a route. The generic transport hook is a
+no-op for in-memory devices.
+"""
 configure_rx!(device, route) = nothing
+"""
+Configure exact extended-ID SocketCAN filters for a route. The generic transport hook is a
+no-op for in-memory devices.
+"""
 function configure_rx!(device::CI.SocketCanDriver, route)
     filters = [CI.CanFilter(plan.id | CI.CAN_EFF_FLAG, typemax(UInt32)) for plan in route.plans]
     CI.set_filters!(device, filters)

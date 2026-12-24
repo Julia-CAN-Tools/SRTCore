@@ -8,6 +8,10 @@ include("V2Server.jl")
 include("SRTMonitorServer.jl")
 export serve, forward!, stream!, close_monitor!, monitor_stats, run_monitor!
 
+"""
+Create a TCP monitor and start accept/read/write tasks for enabled ports. Return the
+monitor; the caller must poll stream! or run_monitor! and eventually close_monitor!.
+"""
 function serve(reader;host="127.0.0.1",in_port=0,out_port,parameters=String[],kwargs...)
     mon = TcpMonitor(host,in_port,out_port,parameters,reader.schema.names;kwargs...)
     stop = StopSignal()
@@ -41,6 +45,11 @@ function forward!(owner,mon)
     true
 end
 
+"""
+Forward one validated monitor request through CommandClient and wait up to timeout seconds
+for its acknowledgement. Map the runtime result to a V2 reply status; return false if no
+request is queued.
+"""
 function forward!(client::CommandClient,mon;timeout=1.)
     forward!(mon) do request
         op = request.op == 4 ? :parameters : SystemSimulator.OPERATIONS[request.op+1]
@@ -52,6 +61,10 @@ function forward!(client::CommandClient,mon;timeout=1.)
     end
 end
 
+"""
+Read one new snapshot into reusable storage and offer it to the current telemetry session
+with decimation and averaging. Return a bus status; do not publish unchanged samples.
+"""
 function stream!(mon,reader,sample)
     session = mon.session[]
     session == 0 && return DISCONNECTED
@@ -78,6 +91,10 @@ end
 function run_monitor!(mon,reader;stop=()->false,period_ns=UInt64(10_000_000),client=nothing)
     sample = SignalBuffer(reader)
     stopped = Threads.Atomic{Bool}(false)
+    """
+    Return whether monitor polling should end because stop was requested, service cleanup
+    began or the source bus disconnected.
+    """
     done() = stopped[] || stop() || bus_status(reader.bus) != SNAPSHOT_OK
     # A command acknowledgement can take many model periods. Keep it off
     # the telemetry polling path, even inside the monitor process.

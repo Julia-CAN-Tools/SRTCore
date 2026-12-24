@@ -33,16 +33,27 @@ frame.data[1] # 0xFF
 struct CanFrame
     canid::UInt32
     data::NTuple{8,UInt8}
+    """
+    Construct an eight-byte CAN frame, converting the identifier to UInt32 and payload
+    entries to UInt8. Vector payloads must contain exactly eight bytes.
+    """
     function CanFrame(canid::Integer, data::AbstractVector{<:Integer})
         length(data) == 8 || throw(ArgumentError("CAN frames require 8 bytes"))
         return new(UInt32(canid), (UInt8(data[1]), UInt8(data[2]), UInt8(data[3]), UInt8(data[4]),
                                    UInt8(data[5]), UInt8(data[6]), UInt8(data[7]), UInt8(data[8])))
     end
+    """
+    Construct an eight-byte CAN frame, converting the identifier to UInt32 and payload
+    entries to UInt8. Vector payloads must contain exactly eight bytes.
+    """
     function CanFrame(canid::Integer, data::NTuple{8,<:Integer})
         return new(UInt32(canid), map(UInt8, data))
     end
 end
 
+"""
+Write a readable representation of this CAN value to io for inspection.
+"""
 function Base.show(io::IO, frame::CanFrame)
     println(io)
     println(io, "-----------------------")

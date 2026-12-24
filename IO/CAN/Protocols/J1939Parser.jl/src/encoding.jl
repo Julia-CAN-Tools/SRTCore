@@ -1,11 +1,17 @@
 # J1939 encoding - implements CANUtils interface
 
+"""Throw a detailed encoding error when scaling a physical value produces negative raw bits.
+Kept out of the normal encoding path to avoid inflating its generated code.
+"""
 @noinline function _throw_negative_raw(name, phys_val, raw_rounded, offset, scaling)
     throw(ArgumentError(
         "Signal '$(name)': physical value $(phys_val) yields negative raw value " *
         "$raw_rounded (below representable range for offset=$(offset), scaling=$(scaling))"))
 end
 
+"""Throw a detailed encoding error when the rounded raw value exceeds its signal width.
+This helper always throws and does not modify the frame.
+"""
 @noinline function _throw_overflow_raw(name, raw_rounded, length, max_raw)
     throw(ArgumentError(
         "Signal '$(name)': raw value $raw_rounded exceeds $(length)-bit maximum ($max_raw)"))

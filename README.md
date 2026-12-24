@@ -76,3 +76,5 @@ physical opt-in. These paths require separate verification under real transport
 load. See [AGENTS.md](AGENTS.md) for the hardware boundary.
 
 See the [Phase 4 validation record](validation-phase4.md) for measured results and open release gates.
+
+`SRTExperiments.jl` assembles offline experiments, paired telemetry and deployment services with application-supplied models, catalogs, limits and timing.

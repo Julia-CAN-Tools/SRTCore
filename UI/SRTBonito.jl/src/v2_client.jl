@@ -12,6 +12,10 @@ mutable struct V2Connection
     replies::Channel{Tuple{UInt64,UInt8}}
 end
 
+"""
+Validate the V2 wire header and JSON signal metadata and allocate connection tracking.
+Reject inconsistent IDs, bounds, names and sampling dimensions.
+"""
 function _v2_handshake(io, parameters)
     schema,session,n,raw = _read_v2_header(io,parameters)
     json = String(raw)
@@ -46,6 +50,11 @@ function _v2_handshake(io, parameters)
                         nothing,NaN,0,0,Channel{Tuple{UInt64,UInt8}}(1))
 end
 
+"""
+Read one bounded telemetry batch into frame and return first step/time/count. Reject
+backward steps, malformed dimensions and overflow; the caller handles byte conversion and
+cursor advancement.
+"""
 function _read_batch!(io, v, frame)
     step, t = _le(io,UInt64), _le(io,Float64)
     count, bytes = Int(_le(io,UInt32)), Int(_le(io,UInt32))
@@ -57,6 +66,10 @@ function _read_batch!(io, v, frame)
     return step,t,count
 end
 
+"""
+Continuously decode acknowledgements into the connection reply channel. Throw on stale
+sessions, invalid statuses or unexpected queued replies.
+"""
 function _watch_replies!(sock,v)
     while true
         _le(sock,UInt64) == v.session || error("stale acknowledgement")
@@ -66,6 +79,11 @@ function _watch_replies!(sock,v)
     end
 end
 
+"""
+Validate requested fields against connection metadata, send one ordered command and wait for
+an applied reply. Return false on rejection or unknown outcome; interrupt the socket on
+transport failure.
+"""
 function _send_v2!(client,sock,params,op)
     v = @lock client.lock client.param_sock === sock ? client.control : nothing
     isnothing(v) && return false

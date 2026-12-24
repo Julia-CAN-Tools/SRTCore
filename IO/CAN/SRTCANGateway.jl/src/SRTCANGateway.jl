@@ -6,7 +6,14 @@ import J1939Parser as CP
 export Route, Loopback, transfer!, zero!, virtual_registry
 
 struct Loopback end
+"""
+Return the frame unchanged for the in-memory Loopback transport.
+"""
 exchange(::Loopback,frame) = frame
+"""
+Extend a registry with gateway-owned received copies of plant_state and controller_command,
+preserving signal order and units.
+"""
 function virtual_registry(registry)
     groups = SignalGroup[registry.groups...]
     for g in registry.groups
@@ -31,6 +38,10 @@ struct Route{R,W,D}
     high::Float64
     actuator::Bool
 end
+"""
+Bind an offline route's source reader and received-copy writer, compiling catalog fields to
+slots. Require matching schemas and representable command limits.
+"""
 function Route(bus,name,catalog,device;max_age_ns=50_000_000,limits=nothing)
     reader = bind_reader(bus,name;max_age_ns)
     writer = bind_writer(bus,Symbol(name,:_rx),:gateway)
@@ -43,6 +54,10 @@ end
 
 # Compile the catalog into slot indices once. Both offline and live routes
 # use the same validation, bit layout, scaling and command limits.
+"""
+Validate full, unambiguous catalog coverage and compile signals to buffer slots. Return
+plans and numeric limits; command limits must contain zero and fit each encoded field.
+"""
 function frame_plans(src,catalog,limits)
     slots = Dict(lowercase(n)=>i for (i,n) in enumerate(signal_names(src)))
     plans = FramePlan[]
@@ -71,6 +86,10 @@ function frame_plans(src,catalog,limits)
     plans, Float64(low), Float64(high)
 end
 
+"""
+Encode a compiled frame plan from signal values, applying offset/scaling, rounding and
+representation clamping. Return an eight-byte CAN frame.
+"""
 function encode(plan,src)
     bits = UInt64(0)
     for (slot,s) in plan.fields
@@ -79,6 +98,10 @@ function encode(plan,src)
     end
     CU.CanFrame(plan.id,CU.uint_to_payload(bits))
 end
+"""
+Exchange each planned frame and decode it into route scratch storage. Return DISCONNECTED or
+INVALID on transport/ID failure; partial scratch changes are not published here.
+"""
 function send_frames!(route)
     for plan in route.plans
         frame = exchange(route.device,encode(plan,route.input))
@@ -92,6 +115,10 @@ function send_frames!(route)
     end
     SNAPSHOT_OK
 end
+"""
+Send zero through a command route. Throw for a non-command route; this does not publish a
+fresh received bus sample.
+"""
 function zero!(route)
     route.actuator || throw(ArgumentError("not a command route"))
     fill!(route.input,0.)

@@ -12,7 +12,16 @@ mutable struct SystemLifecycle
     owner::UInt64
 end
 
-SystemLifecycle(; coordinated=false) = SystemLifecycle(0, 0, false, 0, Idle, 0, coordinated, nothing, 0)
+"""
+Construct lifecycle state with optional coordinated startup. The legacy positional
+constructor derives Running or Idle from active.
+"""
+SystemLifecycle(; coordinated=false) = SystemLifecycle(0, 0, false, 0, Idle, 0, coordinated,
+nothing, 0)
+"""
+Construct lifecycle state with optional coordinated startup. The legacy positional
+constructor derives Running or Idle from active.
+"""
 SystemLifecycle(a,b,active,t) = SystemLifecycle(a,b,active,t,active ? Running : Idle,0,false,nothing,0)
 
 struct LifecycleSlots
@@ -29,8 +38,16 @@ struct LifecycleSlots
     experiment_state::Int
 end
 
+"""
+Construct lifecycle slot indices; the five-slot compatibility form disables extended
+coordination fields with zero indices.
+"""
 LifecycleSlots(a,b,c,d,e) = LifecycleSlots(a,b,c,d,e,0,0,0,0,0,0)
 
+"""
+Resolve lifecycle fields to integer slots before ticking. Enable extended fields only when
+requested_id exists; required missing fields throw.
+"""
 function bind_lifecycle(params::SignalBuffer)
     base = map(name -> signal_slot(params,name),
                ("start_cmd","stop_cmd","running","elapsed","duration"))
@@ -41,6 +58,10 @@ function bind_lifecycle(params::SignalBuffer)
     return LifecycleSlots(base...,extra...)
 end
 
+"""
+Advance lifecycle state using command edges, duration and dt in seconds. Return an event
+symbol; coordinated startup requires a prepared matching experiment and unchanged session.
+"""
 function _advance!(lc, start, stop, duration, dt, reset, requested)
     starting = start > lc.prev_start_cmd
     stopping = stop > lc.prev_stop_cmd
@@ -85,6 +106,10 @@ function _advance!(lc, start, stop, duration, dt, reset, requested)
     return event
 end
 
+"""
+Write active, elapsed and available extended lifecycle status into prebound parameter slots.
+Return nothing.
+"""
 function _publish_lifecycle!(lc, p, s)
     p[s.running] = Float64(lc.active)
     p[s.elapsed] = lc.elapsed
@@ -97,12 +122,19 @@ function _publish_lifecycle!(lc, p, s)
     return nothing
 end
 
+"""
+Latch Faulted, stop the lifecycle and publish its status fields.
+"""
 function fault_lifecycle!(lc::SystemLifecycle, p, s)
     lc.active = false
     lc.state = Faulted
     _publish_lifecycle!(lc,p,s)
 end
 
+"""
+Advance lifecycle state from parameter values and publish updated status. Consume a
+coordinated reset flag and return the transition event; dt is seconds.
+"""
 function update_lifecycle!(lc::SystemLifecycle, p::SignalBuffer, s::LifecycleSlots, dt::Float64)
     extended = s.requested_id != 0
     reset = extended && lc.coordinated && p[s.reset] >= 1
@@ -113,6 +145,10 @@ function update_lifecycle!(lc::SystemLifecycle, p::SignalBuffer, s::LifecycleSlo
     return event
 end
 
+"""
+Advance lifecycle state from parameter values and publish updated status. Consume a
+coordinated reset flag and return the transition event; dt is seconds.
+"""
 function update_lifecycle!(lc::SystemLifecycle, p::AbstractDict{String,Float64}, dt::Float64)
     reset = lc.coordinated && get(p,"reset",0.0) >= 1
     event = _advance!(lc,get(p,"start_cmd",0.0),get(p,"stop_cmd",0.0),
