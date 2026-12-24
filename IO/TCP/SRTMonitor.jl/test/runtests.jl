@@ -60,10 +60,11 @@ end
     port, listener = listenany(ip"127.0.0.1", 0)
     close(listener)
     reader = bind_reader(bus,:x)
-    server = serve(reader;out_port=port)
+    server = serve(reader;out_port=port,period_ms=10,batch_size=1,metadata=Dict("x"=>(unit="m",)))
     try
         socket = connect(ip"127.0.0.1",port)
-        SRTMonitor._read_v2_header(socket,false)
+        _,_,_,metadata = SRTMonitor._read_v2_header(socket,false)
+        @test occursin("\"unit\":\"m\"",String(metadata))
         @test timedwait(() -> server.session[] != 0,2) == :ok
         stop = Ref(false)
         task = @async run_monitor!(server,reader;stop=()->stop[],period_ns=UInt64(1_000_000))

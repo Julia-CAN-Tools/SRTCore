@@ -12,8 +12,10 @@ export serve, forward!, stream!, close_monitor!, monitor_stats, run_monitor!
 Create a TCP monitor and start accept/read/write tasks for enabled ports. Return the
 monitor; the caller must poll stream! or run_monitor! and eventually close_monitor!.
 """
-function serve(reader;host="127.0.0.1",in_port=0,out_port,parameters=String[],kwargs...)
-    mon = TcpMonitor(host,in_port,out_port,parameters,reader.schema.names;kwargs...)
+function serve(reader;host="127.0.0.1",in_port=0,out_port,parameters=String[],
+               batch_size=1,queue_capacity=256,command_capacity=32,metadata=Dict(),
+               options=(;batch_size,queue_capacity,command_capacity,metadata),kwargs...)
+    mon = TcpMonitor(host,in_port,out_port,parameters,reader.schema.names;options,kwargs...)
     stop = StopSignal()
     if mon.in_server !== nothing
         push!(mon.tasks, Threads.@spawn _monitor_accept_loop!(mon,:in))
