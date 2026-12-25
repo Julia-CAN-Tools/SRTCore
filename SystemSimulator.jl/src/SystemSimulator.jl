@@ -1,3 +1,10 @@
+"""
+Run models that exchange named signals through a bus. Follow the source in
+include order to see how schemas map names to slots, how buses publish
+snapshots, and how the runtime calls model hooks on each tick. The worked
+cart example is in `tutorials/first-loop/guide.typ`. The native protocol
+walkthrough is in `deps/native-ipc-tutorial/tutorial.typ`.
+"""
 module SystemSimulator
 
 using Mmap
@@ -23,6 +30,10 @@ include("Runtime/Periodic.jl")
 include("Runtime/Process.jl")
 
 export require_ok, run_control_workers!
+"""
+Return `nothing` for `SNAPSHOT_OK` and throw with the status otherwise.
+Use at a boundary where the caller requires a successful bus operation.
+"""
 require_ok(status) = status == SNAPSHOT_OK ? nothing : error("experiment failed: $status")
 
 export AbstractSystem, parameter_names, initialize_parameters!, bind!,

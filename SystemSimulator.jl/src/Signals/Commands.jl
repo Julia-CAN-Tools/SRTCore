@@ -16,6 +16,11 @@ function command_groups(target,names)
     (SignalGroup(Symbol(target,:_request),:coordinator,fields,fill("1",length(fields))),
      SignalGroup(Symbol(target,:_ack),target,["status"],["1"]))
 end
+"""
+Coordinator-side state for one target's command stream. Reuse the payload
+and acknowledgement buffers, and hold the current request ID until a
+matching reply is decoded. Call from a single sequencer.
+"""
 mutable struct CommandClient{W,R}
     writer::W
     replies::R
@@ -55,6 +60,7 @@ function issue!(c::CommandClient,op,entries=())
     result = publish!(c.writer,c.payload,c.id+1,0.)
     result == BUSY && return :full
     result == SNAPSHOT_OK || return :fault
+    # Reserve the ID only after the bus accepts the publication.
     c.id += 1
     c.pending = true
     :pending

@@ -1,3 +1,8 @@
+"""
+Base type for models driven by `SimulationRuntime`. Subtype it to store
+model state and implement `control_step!`. Use the optional parameter
+and binding hooks to prepare buffers and cache slot indices at setup.
+"""
 abstract type AbstractSystem end
 
 """

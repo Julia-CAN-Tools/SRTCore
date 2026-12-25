@@ -1,5 +1,11 @@
 export RemoteControl, remote_tick!
 
+"""
+Bridge a target's request and acknowledgement groups to its runtime.
+Keep one decoded request and matching payload buffers for reuse. A
+pending reply prevents the request slot from being reused before its
+acknowledgement is published.
+"""
 mutable struct RemoteControl{R,W}
     requests::R
     replies::W
@@ -18,6 +24,7 @@ function RemoteControl(rt;max_age_ns=1_000_000_000)
     Tuple(r.schema.names) == expected[1].names && Tuple(w.schema.names) == expected[2].names ||
         throw(ArgumentError("command layout"))
     req = Request(bus.session,target,0,:stop)
+    # A patch has at most one entry per parameter. Reserve that space at setup.
     sizehint!(req.entries,length(rt.params))
     RemoteControl(r,w,SignalBuffer(r),SignalBuffer(w),req,false)
 end

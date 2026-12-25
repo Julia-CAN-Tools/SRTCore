@@ -2,6 +2,10 @@ export SharedMemoryBus, attach_bus
 
 const LIB = joinpath(@__DIR__, "../../deps/libguard.so")
 const MAGIC = 0x5352540000000001
+"""
+Locate a process-shared mutex by word index within a mapped vector.
+Native calls use the vector's address while Julia keeps the mapping alive.
+"""
 struct Guard
     words::Vector{UInt64}
     index::Int
@@ -25,6 +29,12 @@ function release(g::Guard)
     rc == 0 || error("mutex unlock failed")
 end
 
+"""
+Store each group's retained records in a file mapped into multiple
+processes. A native mutex protects each stream's record copy. The creator
+publishes readiness after initialization and owns the file's retirement.
+Use `attach_bus` to access an existing session.
+"""
 struct SharedMemoryBus <: AbstractSignalBus
     registry::SignalRegistry
     session::UInt64

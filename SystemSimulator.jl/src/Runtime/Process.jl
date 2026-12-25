@@ -3,6 +3,7 @@ messages pass through this pipe. Stop the child if another worker fails."""
 function run_endpoint(entry,config,stop)
     project = dirname(Base.active_project())
     cmd = `$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$project -e $entry`
+    # Serialize once so the child can attach to the configured bus on startup.
     child = mktemp() do _,io
         serialize(io,config)
         flush(io)
@@ -23,4 +24,9 @@ function run_endpoint(entry,config,stop)
         wait(child)
     end
 end
+"""
+Read the serialized startup configuration from standard input in a child
+launched by `run_endpoint`. Call once at startup. Tick data travels over the
+configured bus.
+"""
 endpoint_config() = deserialize(stdin)

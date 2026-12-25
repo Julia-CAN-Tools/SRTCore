@@ -1,5 +1,11 @@
 export SimulationRuntime, tick!, submit!, service!, inhibit!, Request, acknowledge
 
+"""
+One command addressed to a runtime in a specific bus session. The ID
+orders commands from a single producer, and the entries carry parameter
+slot/value pairs. After submission the runtime owns the request contents.
+The producer reads the outcome with `acknowledge`.
+"""
 mutable struct Request
     session::UInt64
     target::Symbol
@@ -20,12 +26,23 @@ Read the request status atomically without consuming or waiting for it.
 """
 acknowledge(req) = @atomic req.status
 
+"""
+Connect one group reader to the runtime's combined input buffer. Read
+into `scratch` first, then use the precomputed source and destination
+slot pairs to copy values after every group passes validation.
+"""
 struct InputBinding{R}
     reader::R
     scratch::SignalBuffer
     pairs::Vector{IndexPair}
 end
 
+"""
+Own the model, bound bus endpoints, preallocated buffers and command
+state for a single model loop. Construction resolves names and calls
+the setup hooks. Each tick services requests, gathers a usable set of
+inputs, calls the active model and publishes its output group.
+"""
 mutable struct SimulationRuntime{S,B,I,W,P}
     system::S
     bus::B

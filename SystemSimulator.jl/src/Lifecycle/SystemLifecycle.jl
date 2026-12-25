@@ -1,5 +1,12 @@
 @enum ExperimentState::UInt8 Idle Ready Running Finished Faulted
 
+"""
+Track an experiment inside a model. Remember the previous start and stop
+commands to recognize rising edges and accumulate elapsed simulation time
+while active. Coordinated models prepare an experiment ID on reset and
+can track its owning session. The runtime separately controls whether
+the model gets called on a tick.
+"""
 mutable struct SystemLifecycle
     prev_start_cmd::Float64
     prev_stop_cmd::Float64
@@ -24,6 +31,11 @@ constructor derives Running or Idle from active.
 """
 SystemLifecycle(a,b,active,t) = SystemLifecycle(a,b,active,t,active ? Running : Idle,0,false,nothing,0)
 
+"""
+Cache indices into a model's parameter buffer for lifecycle commands and
+status. Use `bind_lifecycle` at setup. Zero indices indicate that the
+extended coordination fields are absent.
+"""
 struct LifecycleSlots
     start_cmd::Int
     stop_cmd::Int

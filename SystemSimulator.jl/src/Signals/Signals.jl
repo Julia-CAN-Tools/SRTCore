@@ -60,11 +60,35 @@ struct SignalRegistry
     end
 end
 
+"""
+Transport for named signal groups. Bind endpoints at setup to resolve the
+group and schema once, then pass preallocated buffers to reads and writes.
+"""
 abstract type AbstractSignalBus end
+"""
+Bound endpoint for reading a group's snapshots. Reader state can include a
+cursor and a freshness limit. Give each consumer its own endpoint.
+"""
 abstract type AbstractSignalReader end
+"""
+Bound endpoint that owns publication for one group. The group's registry
+owner authorizes the writer claim at setup.
+"""
 abstract type AbstractSignalWriter end
 
+"""
+Outcome of a bus operation. `SNAPSHOT_OK` means success, and `UNCHANGED`
+means no new record was copied. `NO_DATA` means no record is available,
+`BUSY` indicates contention, and `STALE` or `INVALID` means a sample
+failed a usability check. `SESSION_CHANGED` and `DISCONNECTED` signal
+an unavailable session.
+"""
 @enum ReadStatus SNAPSHOT_OK NO_DATA UNCHANGED STALE INVALID BUSY SESSION_CHANGED DISCONNECTED
+"""
+Identify a published record by session and stream sequence. `step` and
+`simulation_time` come from the producer. `timestamp_ns` is the monotonic
+acquisition time used for freshness and skew checks.
+"""
 struct SnapshotMetadata
     session_id::UInt64
     sequence::UInt64
@@ -73,6 +97,11 @@ struct SnapshotMetadata
     simulation_time::Float64
     valid::Bool
 end
+"""
+Pair a read status with any available record metadata. History reads
+use `dropped` to count records overwritten before this reader could consume
+them. The status determines whether the destination was refreshed.
+"""
 struct SnapshotResult
     status::ReadStatus
     metadata::SnapshotMetadata
@@ -138,6 +167,11 @@ Release an acquired stream guard. Shared mutex unlock failures throw an error.
 """
 release(l::Threads.SpinLock) = unlock(l)
 
+"""
+Read endpoint for a local or shared history stream. Its cursor records
+the last consumed sequence. Snapshot and history reads share that cursor,
+so bind separate readers for independently consuming both views.
+"""
 mutable struct Reader{B,S} <: AbstractSignalReader
     bus::B
     stream::S
@@ -145,6 +179,10 @@ mutable struct Reader{B,S} <: AbstractSignalReader
     cursor::UInt64
     max_age::UInt64
 end
+"""
+Write endpoint for a local or shared history stream. Bind once to claim
+the group, then reuse its ordered schema to allocate a publication buffer.
+"""
 struct Writer{B,S} <: AbstractSignalWriter
     bus::B
     stream::S

@@ -1,3 +1,8 @@
+"""
+Bounded ring shared by one producer and one consumer. The producer owns
+the atomic write cursor, and the consumer owns the atomic read cursor.
+One spare slot distinguishes a full ring from an empty one.
+"""
 mutable struct SpscQueue{T}
     storage::Vector{Union{Nothing,T}}
     head::Threads.Atomic{Int}
