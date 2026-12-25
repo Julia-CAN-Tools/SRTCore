@@ -1,6 +1,7 @@
 module SRTBonito
 
 using Bonito
+import Bonito: JSON
 using Observables
 using Sockets
 using OrderedCollections: OrderedDict
