@@ -1,0 +1,29 @@
+{
+  "schema": {
+    "kind": "schema",
+    "version": 1,
+    "endpoint": "main",
+    "session": "18446744073709551615",
+    "schema": "24",
+    "signals": [
+      { "name": "z", "unit": "m" },
+      { "name": "z_ref", "unit": "m" }
+    ],
+    "period_ms": 10,
+    "stride": 2,
+    "limit": 3
+  },
+  "batch": {
+    "kind": "batch",
+    "session": "18446744073709551615",
+    "schema": "24",
+    "endpoint": "main",
+    "stride": 2,
+    "first": "1",
+    "times": [0, 0.02],
+    "columns": [
+      [3, null],
+      [5, 5]
+    ]
+  }
+}
