@@ -1,3 +1,8 @@
+"""
+Own listening sockets, active and handshaking client sockets, and spawned
+service tasks. The telemetry producer and writer exchange frame slots through
+middle. Each socket direction has a lock for replacing or detaching clients.
+"""
 mutable struct TcpMonitor
     v2::V2Server
     in_server::Union{Sockets.TCPServer,Nothing}
@@ -111,6 +116,7 @@ function _monitor_accept_loop!(mon::TcpMonitor, side::Symbol)
             unlock(lck)
         end
 
+        # Commit the replacement socket only after its header is ready.
         session_id = max(UInt64(1),rand(UInt64))
         ready = false
         try
@@ -329,6 +335,7 @@ function close_monitor!(mon::TcpMonitor)
     for server in (mon.in_server, mon.out_server)
         isnothing(server) || close(server)
     end
+    # Detach under the connection locks, then interrupt sockets outside them.
     incoming = @lock mon.in_lock begin
         sockets = (mon.in_client, mon.pending_in)
         mon.in_client = mon.pending_in = nothing

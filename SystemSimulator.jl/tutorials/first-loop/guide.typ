@@ -242,6 +242,10 @@ mutable struct Reader{B,S} <: AbstractSignalReader
     cursor::UInt64
     max_age::UInt64
 end
+"""
+Write endpoint for a local or shared history stream. Bind once to claim
+the group, then reuse its ordered schema to allocate a publication buffer.
+"""
 struct Writer{B,S} <: AbstractSignalWriter
     bus::B
     stream::S
@@ -542,13 +546,20 @@ The writer repeats the following exchange for each configured reader. The dirty 
 
 #source("deps/srt_ipc.c")
 ```c
-    for (size_t i=0;i<c->readers;i++) {
-        lane *l=&c->lanes[i];
-        if (l->back>2) return SRT_INVALID;
-        store_frame(c->frames+(3*i+l->back)*c->stride,&m,x,c->width);
+    for (size_t i = 0; i < c->readers; i++) {
+        lane *reader_lane = &c->lanes[i];
+        if (reader_lane->back > 2) {
+            return SRT_INVALID;
+        }
+        size_t slot = 3 * i + reader_lane->back;
+        store_frame(c->frames + slot * c->stride, &m, x, c->width);
         /* Release the completed slot and acquire the returned spare.
-           Only this producer can mark the middle slot dirty. */
-        l->back=atomic_exchange_explicit(&l->middle,l->back|DIRTY,memory_order_acq_rel)&3;
+         * Only this producer can mark the middle slot dirty.
+         */
+        uint64_t middle = atomic_exchange_explicit(&reader_lane->middle,
+                                                   reader_lane->back | DIRTY,
+                                                   memory_order_acq_rel);
+        reader_lane->back = middle & SLOT_MASK;
     }
 ```
 
@@ -556,14 +567,28 @@ On the other side the native reader exchanges its old front slot only when a pub
 
 #source("deps/srt_ipc.c")
 ```c
-    lane *l=&c->lanes[c->index];
-    if (l->middle & DIRTY)
-        c->front=atomic_exchange_explicit(&l->middle,c->front,memory_order_acq_rel)&3;
-    if (c->front>2) return SRT_INVALID;
-    char *src=c->frames+(3*c->index+c->front)*c->stride;
-    memcpy(m,src,sizeof *m);
-    if (!m->sequence) return SRT_EMPTY;
-    if (now==UINT64_MAX) now=srt_now_ns();
+    lane *reader_lane = &c->lanes[c->index];
+    /* Return the old front and acquire the latest published middle in one
+     * exchange. A racing writer may replace the dirty middle with an even
+     * newer frame. With a clean middle, keep ownership of the current front.
+     */
+    if (reader_lane->middle & DIRTY) {
+        uint64_t middle = atomic_exchange_explicit(&reader_lane->middle, c->front,
+                                                   memory_order_acq_rel);
+        c->front = middle & SLOT_MASK;
+    }
+    if (c->front > 2) {
+        return SRT_INVALID;
+    }
+    size_t slot = 3 * c->index + c->front;
+    const char *src = c->frames + slot * c->stride;
+    memcpy(m, src, sizeof *m);
+    if (!m->sequence) {
+        return SRT_EMPTY;
+    }
+    if (now == UINT64_MAX) {
+        now = srt_now_ns();
+    }
 ```
 
 An unchanged value can still become stale because the acquisition timestamp stays fixed. A second consumer needs its own lane. Sharing the same index would let one consumer release a slot while another is still copying it.
@@ -574,14 +599,17 @@ A *single-producer, single-consumer ring* has exactly one writer advancing its h
 
 #source("deps/srt_ipc.c")
 ```c
-    size_t head=c->h->head, tail=c->h->tail;
-    if (head>=c->slots || tail>=c->slots) return SRT_INVALID;
-    size_t next=(head+1)%c->slots;
-    if (next==tail || (valid && (next+1)%c->slots==tail)) {
+    size_t head = c->h->head;
+    size_t tail = c->h->tail;
+    if (head >= c->slots || tail >= c->slots) {
+        return SRT_INVALID;
+    }
+    size_t next = (head + 1) % c->slots;
+    if (next == tail || (valid && (next + 1) % c->slots == tail)) {
         c->h->dropped++;
     } else {
-        store_frame(c->ring+head*c->stride,&m,x,c->width);
-        atomic_store_explicit(&c->h->head,next,memory_order_release);
+        store_frame(c->ring + head * c->stride, &m, x, c->width);
+        atomic_store_explicit(&c->h->head, next, memory_order_release);
     }
 ```
 
@@ -715,14 +743,21 @@ Only the creator initializes locks. Each stream keeps the array alive and record
 A process-local lock cannot protect a second program. The C helper configures a pthread mutex for access by processes sharing its memory. Robust mode lets another participant detect an owner that exited inside the critical section. The build checks size and alignment against the reserved space.
 #source("deps/guard.c")
 ```c
-int init_guard(pthread_mutex_t *m) {
-    pthread_mutexattr_t a;
-    int rc = pthread_mutexattr_init(&a);
-    if (rc) return rc;
-    rc = pthread_mutexattr_setpshared(&a, PTHREAD_PROCESS_SHARED);
-    if (!rc) rc = pthread_mutexattr_setrobust(&a, PTHREAD_MUTEX_ROBUST);
-    if (!rc) rc = pthread_mutex_init(m, &a);
-    pthread_mutexattr_destroy(&a);
+int init_guard(pthread_mutex_t *mutex) {
+    pthread_mutexattr_t attributes;
+    int rc = pthread_mutexattr_init(&attributes);
+    if (rc) {
+        return rc;
+    }
+
+    rc = pthread_mutexattr_setpshared(&attributes, PTHREAD_PROCESS_SHARED);
+    if (!rc) {
+        rc = pthread_mutexattr_setrobust(&attributes, PTHREAD_MUTEX_ROBUST);
+    }
+    if (!rc) {
+        rc = pthread_mutex_init(mutex, &attributes);
+    }
+    pthread_mutexattr_destroy(&attributes);
     return rc;
 }
 ```
@@ -733,7 +768,12 @@ The creation result is checked before any stream becomes ready. For the single r
 void set_ready(_Atomic uint64_t *flag, uint64_t value) {
     atomic_store_explicit(flag, value, memory_order_release);
 }
-/** Acquire-load readiness so subsequent reads see the published data. */
+
+/**
+ * Return the current readiness or sequence value from a shared atomic word.
+ * Acquire ordering pairs with publication by set_ready. The result is a
+ * snapshot, and a sequence hint still requires guarded access to the record.
+ */
 uint64_t ready(_Atomic uint64_t *flag) {
     return atomic_load_explicit(flag, memory_order_acquire);
 }
@@ -763,25 +803,29 @@ The reader compares the latest sequence with its private cursor. Matching number
 
 #next()
 = Distinguish delay from data loss
-An ordinary lock wait could hang an experiment if the owner stopped making progress. The helper tries once, then at most 128 additional times while busy. The caller decides whether there is time for another attempt.
+An ordinary lock wait could hang an experiment if the owner stopped making progress. The helper tries once, then at most 128 additional times while busy. The caller decides whether there is time for another attempt. This excerpt covers the retry and lock-error paths. On success the helper checks session readiness again before returning with the lock held.
 #source("deps/guard.c")
 ```c
-int take_guard(pthread_mutex_t *m, _Atomic uint64_t *flag) {
-    int rc = pthread_mutex_trylock(m);
-    for (int i = 0; rc == EBUSY && i < 128; i++) rc = pthread_mutex_trylock(m);
-    if (rc == EBUSY) return 1;
+    int rc = pthread_mutex_trylock(mutex);
+    for (int i = 0; rc == EBUSY && i < 128; i++) {
+        rc = pthread_mutex_trylock(mutex);
+    }
+    if (rc == EBUSY) {
+        return 1;
+    }
     if (rc) {
+        /* A dead owner may have left a partially written record. Retire
+         * the entire session before giving up the inconsistent mutex.
+         * EOWNERDEAD grants ownership even though trylock reports an error.
+         * Unlock without marking it consistent so it cannot be reused.
+         */
         set_ready(flag, 0);
-        // Never recover a partially written session.
-        if (rc == EOWNERDEAD) pthread_mutex_unlock(m);
+        if (rc == EOWNERDEAD) {
+            pthread_mutex_unlock(mutex);
+        }
         return 2;
     }
-    if (ready(flag) != 1) {
-        pthread_mutex_unlock(m);
-        return 2;
-    }
-    return 0;
-}
+
 ```
 
 A return of zero gives ownership. One signals contention. Two means the session cannot be trusted. On owner death the acquiring thread may now hold a lock protecting a partly replaced record. Clearing the session flag prevents subsequent operations across all groups from trusting it. The code deliberately abandons the session. A second readiness test catches shutdown while acquiring the lock.
@@ -1596,6 +1640,7 @@ function frame_plans(src,catalog,limits)
         end
         push!(plans,FramePlan(CP.encode_can_id(msg.canid),fields))
     end
+    # A publish represents the full group, so every slot must appear exactly once.
     sort(used) == collect(1:length(src)) && allunique(p.id for p in plans) ||
         throw(ArgumentError("incomplete or ambiguous catalog"))
     low,high = isnothing(limits) ? (-Inf,Inf) : limits
@@ -1628,6 +1673,7 @@ The input to `transmit!` is the route and a device used to send encoded frames. 
 function transmit!(route::TransmitRoute, device; now=nothing)
     result = read_snapshot!(route.sample, route.reader; now)
     if result.status == SNAPSHOT_OK
+        # Clamp engineering values before quantization into payload bits.
         if route.command
             for i in eachindex(route.sample.values)
                 route.sample[i] = clamp(route.sample[i], route.low, route.high)
@@ -1698,6 +1744,7 @@ The rest of the function decodes the fields and publishes only a complete set.
         value = CU.extract_signal(bits, signal) * signal.scaling + signal.offset
         route.sample[slot] = clamp(value, route.low, route.high)
     end
+    # Scratch changes become visible only after the final expected frame.
     route.next_frame += 1
     route.next_frame <= length(route.plans) && return NO_DATA
     route.next_frame = 1
@@ -1850,6 +1897,7 @@ The history service does not need to know which numerical model produced the sam
                 m = result.metadata
                 dropped += result.dropped
                 valid = result.status == SNAPSHOT_OK
+                # Index invalid records too so the numeric CSV can omit their values.
                 println(index,join((m.session_id,m.sequence,m.step,m.simulation_time,valid,result.dropped),","))
                 if valid
                     writerow(logger,sample.values)

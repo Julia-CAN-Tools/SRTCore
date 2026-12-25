@@ -1,8 +1,9 @@
 """
     CanIO <: AbstractIO
 
-CAN adapter that reuses `CANInterface` for transport and `CANUtils` message
-catalog encode/decode functions.
+Include-time adapter for a module providing AbstractIO and bindings CI
+(CANInterface) and CU (CANUtils). It connects raw transport frames to named
+value dictionaries using receive and transmit message catalogs.
 """
 struct CanIO{D<:CI.AbstractCanDriver,R<:CU.AbstractCanMessage,T<:CU.AbstractCanMessage} <: AbstractIO
     driver::D
@@ -22,6 +23,8 @@ function CanIO(
 ) where {D<:CI.AbstractCanDriver,R<:CU.AbstractCanMessage,T<:CU.AbstractCanMessage}
     rx_vec = collect(rx_catalog)
     tx_vec = collect(tx_catalog)
+    # Construct the protocol-specific key once per catalog entry. Duplicate keys
+    # resolve to the last entry, so use unambiguous catalogs.
     index = Dict{UInt32,R}(CU.message_match_key(msg) => msg for msg in rx_vec)
     return CanIO{D,R,T}(driver, rx_vec, tx_vec, index)
 end
@@ -132,8 +135,8 @@ Return ordered unique transmit-catalog names for this adapter.
 output_signal_names(io::CanIO)::Vector{String} = _collect_signal_names(io.tx_catalog)
 
 """
-Close the queue or owned CAN adapter. A closed queue rejects new pushes but retained entries
-can still be popped.
+Close the wrapped driver and return nothing. The adapter delegates descriptor
+cleanup to the driver.
 """
 function Base.close(io::CanIO)::Nothing
     CI.close(io.driver)

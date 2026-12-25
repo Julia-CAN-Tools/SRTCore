@@ -47,8 +47,10 @@ struct Signal
     offset::Float64
 
     """
-    Construct a CAN signal with one-based byte/bit positions and physical scaling/offset.
-    Require the field to fit 64 bits; the no-argument constructor creates an empty sentinel.
+    Define a named contiguous field in an eight-byte payload. Byte and bit
+    coordinates are one-based and the bit counts from the least significant
+    bit. Check the complete field range, including widths that span bytes.
+    Store scaling and offset for the caller's physical-value conversion.
     """
     function Signal(name::AbstractString, start_byte::Integer, start_bit::Integer,
                     length::Integer, scaling::Real, offset::Real)
@@ -68,8 +70,8 @@ struct Signal
     end
 
     """
-    Construct a CAN signal with one-based byte/bit positions and physical scaling/offset.
-    Require the field to fit 64 bits; the no-argument constructor creates an empty sentinel.
+    Construct a zero-width placeholder. The bit insertion and extraction
+    helpers treat it as adding no bits and returning raw zero, respectively.
     """
     function Signal()
         return new("", UInt8(0), UInt8(0), UInt8(0), 1.0, 0.0)

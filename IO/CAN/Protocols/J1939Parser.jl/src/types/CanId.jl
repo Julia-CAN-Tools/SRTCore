@@ -62,7 +62,8 @@ struct CanId
         return new(priority, edp, dp, pf, ps, sa)
     end
 
-    # Raw bit-decode — bit extraction always produces valid values, skip validation
+    # Each shifted field is masked to its stored width. High transport
+    # flags have no effect on the extracted priority or address bytes.
     """
     Construct a J1939 identifier from raw bits or validated priority/PF/PS/source fields.
     The zero-argument form uses raw zero.
@@ -132,6 +133,7 @@ raw = encode_can_id(id)  # 0x0CF00400
 ```
 """
 @inline function encode_can_id(canid::CanId)
+    # Widen before shifting so the upper fields survive the shift.
     return (UInt32(canid.priority) << 26) |
            (UInt32(canid.edp) << 25) |
            (UInt32(canid.dp) << 24) |
@@ -184,6 +186,7 @@ pgn(0x0CF00400)  # 0x0000F004
 """
 @inline function pgn(canid::CanId)
     base = (UInt32(canid.edp) << 17) | (UInt32(canid.dp) << 16) | (UInt32(canid.pf) << 8)
+    # PS extends the message type only for PDU2. For PDU1 it names a destination.
     if canid.pf >= 0xF0
         return base | UInt32(canid.ps)
     else

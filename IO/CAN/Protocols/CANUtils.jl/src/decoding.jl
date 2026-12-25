@@ -36,6 +36,7 @@ extract_bits(data_g, 4, 4)   # 0x00 — bits 4-7 of first byte
     (startbit_g >= 0 && startbit_g + length <= 64) || throw(ArgumentError(
         "Bit range [$startbit_g, $(startbit_g + length)) exceeds 64-bit data word"))
     mask = length >= 64 ? typemax(UInt64) : (UInt64(1) << length) - UInt64(1)
+    # Position the field mask before applying it, then right-align the result.
     mask <<= startbit_g
     return (data_g & mask) >> startbit_g
 end
@@ -78,6 +79,7 @@ Accumulate payload bytes in little-endian order into a UInt64.
     value = UInt64(0)
     i = 0
     for byte in iter
+        # The first payload byte occupies the least significant eight bits.
         value += UInt64(byte) << (8 * i)
         i += 1
     end

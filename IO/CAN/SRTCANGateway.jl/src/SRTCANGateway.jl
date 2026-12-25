@@ -1,3 +1,11 @@
+"""
+SRTCANGateway
+
+Service boundary between SystemSimulator signal groups and classic CAN frames.
+Bind bus groups and compile a message catalog at setup. Then exchange samples
+through an in-memory Route or independent transmit and receive routes. Live
+routes leave device ownership with their caller.
+"""
 module SRTCANGateway
 using SystemSimulator
 import CANInterface as CI
@@ -5,6 +13,12 @@ import CANUtils as CU
 import J1939Parser as CP
 export Route, Loopback, transfer!, zero!, virtual_registry
 
+"""
+Loopback()
+
+In-memory device for Route. Exchange returns the encoded frame itself, so a
+test can exercise conversion and bus publication without opening a socket.
+"""
 struct Loopback end
 """
 Return the frame unchanged for the in-memory Loopback transport.
@@ -23,10 +37,20 @@ function virtual_registry(registry)
     SignalRegistry(groups)
 end
 
+"""
+Precomputed mapping from a frame identifier to (buffer slot, signal layout)
+pairs. Runtime conversion can index a SignalBuffer directly instead of
+resolving string names for each sample.
+"""
 struct FramePlan
     id::UInt32
     fields::Vector{Tuple{Int,CU.Signal}}
 end
+"""
+Bound state for an explicit round trip from a source group to its received
+copy. Reuses separate input and decoded buffers. A successful complete
+exchange publishes the decoded buffer with the source sample's metadata.
+"""
 struct Route{R,W,D}
     reader::R
     writer::W
@@ -73,6 +97,7 @@ function frame_plans(src,catalog,limits)
         end
         push!(plans,FramePlan(CP.encode_can_id(msg.canid),fields))
     end
+    # A publish represents the full group, so every slot must appear exactly once.
     sort(used) == collect(1:length(src)) && allunique(p.id for p in plans) ||
         throw(ArgumentError("incomplete or ambiguous catalog"))
     low,high = isnothing(limits) ? (-Inf,Inf) : limits
@@ -125,7 +150,15 @@ function zero!(route)
     send_frames!(route)
 end
 
-"""Publish only complete frame sets. A failed transfer never refreshes an old sample."""
+"""
+    transfer!(route; enabled=false, now=nothing)
+
+Read an offline route's source group and exchange its compiled frames. When
+enabled, accept a valid new or unchanged snapshot, clamp command values and
+publish the decoded group only after all frames succeed. Retain the source
+step, simulation time and timestamp. For a disabled or failed read, attempt
+zero on command routes and return a failure status without publishing.
+"""
 function transfer!(route;enabled=false,now=nothing)
     result = read_snapshot!(route.input,route.reader;now)
     m = result.metadata
@@ -141,6 +174,7 @@ function transfer!(route;enabled=false,now=nothing)
     end
     status = send_frames!(route)
     status == SNAPSHOT_OK || return status
+    # Keep the source timestamp so loopback does not extend sample freshness.
     publish!(route.writer,route.decoded,m.step,m.simulation_time;timestamp_ns=m.timestamp_ns)
 end
 include("LiveGateway.jl")

@@ -1,5 +1,21 @@
+"""
+CANInterface
+
+Linux transport for classic Controller Area Network (CAN) frames. The driver
+opens a raw SocketCAN descriptor, translates between Julia values and the
+kernel frame layout, and owns the descriptor until close. Payload fields and
+J1939 identifiers are interpreted by higher layers. Loading the package does
+not open a device.
+"""
 module CANInterface
 
+"""
+AbstractCanDriver
+
+Marker supertype for CAN transports. SocketCanDriver is the Linux implementation.
+An adapter can dispatch on a different subtype if it supplies the read, write,
+and close methods used by that adapter.
+"""
 abstract type AbstractCanDriver end
 
 using PrecompileTools

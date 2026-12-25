@@ -10,6 +10,7 @@ function _validate_names(names)
     allunique(names) || throw(ArgumentError("duplicate signal name"))
     for name in names
         isvalid(name) || throw(ArgumentError("invalid UTF-8 signal name"))
+        # The limit applies to encoded bytes, which can outnumber characters.
         ncodeunits(name) <= _MAX_SIGNAL_NAME_LEN || throw(ArgumentError("signal name too long"))
     end
     return names

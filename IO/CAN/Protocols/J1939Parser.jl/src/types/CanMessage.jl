@@ -48,6 +48,8 @@ struct CanMessage <: AbstractCanMessage
     duplicate signal names. The no-argument constructor creates an empty sentinel.
     """
     function CanMessage(name::AbstractString, canid::CanId, signals::Vector{Signal})
+        # Each name is a dictionary key during encoding and decoding, so
+        # duplicates inside a single message would alias the same value.
         seen = Set{String}()
         for sig in signals
             sig.name in seen && throw(ArgumentError(

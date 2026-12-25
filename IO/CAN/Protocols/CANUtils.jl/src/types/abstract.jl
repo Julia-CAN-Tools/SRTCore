@@ -3,9 +3,10 @@
 
 Abstract base type for protocol-specific CAN message definitions.
 
-Protocol-specific parsers (e.g. J1939Parser) must:
-1. Define a concrete struct that subtypes `AbstractCanMessage`
-2. Implement the interface functions below for their concrete type
+Protocol-specific parsers define a concrete subtype and implement whichever
+operations their callers need. These fallback methods report missing
+implementations at the call site. An adapter that builds a receive index also
+needs `message_match_key` and the dictionary overload of `match_and_decode!`.
 
 Julia's multiple dispatch automatically routes calls to the correct implementation
 based on the concrete message type.

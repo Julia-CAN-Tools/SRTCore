@@ -1,3 +1,11 @@
+"""
+SRTMonitor
+
+TCP service for publishing SystemSimulator snapshots and forwarding validated
+V2 requests. One port offers telemetry, while a separate optional port
+accepts commands. Socket tasks own network I/O. A service poller owns the
+source reader and may delegate command application to a CommandClient.
+"""
 module SRTMonitor
 import Sockets
 using SystemSimulator
@@ -11,6 +19,10 @@ export serve, forward!, stream!, close_monitor!, monitor_stats, run_monitor!
 """
 Create a TCP monitor and start accept/read/write tasks for enabled ports. Return the
 monitor; the caller must poll stream! or run_monitor! and eventually close_monitor!.
+Ports set to zero are disabled. The default host restricts listeners to loopback.
+Use one telemetry producer per monitor. batch_size=1 keeps the latest pending
+frame. Larger batches use a bounded queue. parameters selects writable names
+from the same telemetry schema.
 """
 function serve(reader;host="127.0.0.1",in_port=0,out_port,parameters=String[],
                batch_size=1,queue_capacity=256,command_capacity=32,metadata=Dict(),
@@ -33,6 +45,7 @@ function forward!(owner,mon)
     v = mon.v2
     request = try_pop!(v.requests)
     isnothing(request) && return false
+    # The reply task observes this status after the service finishes forwarding.
     request.status[] = if request.session != v.session[]
         3
     else
@@ -73,6 +86,7 @@ function stream!(mon,reader,sample)
     result = read_snapshot!(sample,reader)
     result.status == SNAPSHOT_OK || return result.status
     v = mon.v2
+    # Reconnecting starts a fresh decimation and averaging window.
     if session != mon.last_session
         fill!(v.sums,0.)
         v.accumulated = 0

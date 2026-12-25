@@ -30,6 +30,7 @@ sigdict["EngineRPM"]  # physical RPM value
 ```
 """
 @inline function CU.decode!(frame::CanFrame, message::CanMessage, sigdict::AbstractDict{String,Float64})
+    # Fields can span byte boundaries, so extract from one packed word.
     data_g = data_to_int(frame.data)
     for sig in message.signals
         sigbits = extract_signal(data_g, sig)
@@ -73,6 +74,7 @@ match_and_decode!(frame2, messages, sigdict)  # false
 ```
 """
 @inline function CU.match_and_decode!(frame::CanFrame, messages::Vector{CanMessage}, sigdict::AbstractDict{String,Float64})
+    # Matching retains the source and PS byte, even when PS is a destination.
     rawid    = frame.canid
     frame_pf = UInt8((rawid >> 16) & 0xFF)
     frame_ps = UInt8((rawid >>  8) & 0xFF)

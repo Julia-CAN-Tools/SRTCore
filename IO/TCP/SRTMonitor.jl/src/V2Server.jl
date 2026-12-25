@@ -1,3 +1,8 @@
+"""
+Validated schema entry used when decoding requests. The wire ID resolves to
+a local slot, an allowed operation and inclusive numeric bounds. Slot zero
+means the field is read-only.
+"""
 struct V2Field
     id::UInt32
     slot::Int
@@ -6,6 +11,11 @@ struct V2Field
     maximum::Float64
 end
 
+"""
+One parsed command with local slot/value entries and an atomic reply status.
+Zero means pending. The service task or validator sets the final status, and
+the socket reply task writes it to the client.
+"""
 struct V2Request
     session::UInt64
     id::UInt64
@@ -16,6 +26,11 @@ end
 
 # Only the producer advances head, only the writer advances tail. One row
 # stays reserved to distinguish an empty ring from a full one.
+"""
+Bounded queue of telemetry rows and the step, time and session for each row.
+The producer commits by advancing head after filling a row. The consumer
+advances tail after copying that row into writer-owned storage.
+"""
 mutable struct BatchRing
     data::Vector{Vector{Float64}}
     steps::Vector{UInt64}
@@ -39,6 +54,11 @@ Return the next circular telemetry row index, wrapping to one.
 """
 _next_row(r, i) = i == length(r.data) ? 1 : i + 1
 
+"""
+Protocol state shared by monitor tasks. Immutable-for-session schema fields
+describe wire values. The request queue crosses from socket reader to service
+task, while the ring crosses from telemetry producer to socket writer.
+"""
 mutable struct V2Server
     metadata::Vector{UInt8}
     schema::UInt64
@@ -146,6 +166,7 @@ function _enqueue_sample!(mon, v, frame, session, step, time)
     r.steps[i] = step
     r.times[i] = time
     r.sessions[i] = session
+    # Publish the row only after its payload and metadata are complete.
     r.head[] = next
     mon.published[] += 1
     _available(r) >= v.batch && _wake_writer!(mon)
@@ -199,6 +220,7 @@ function _collect_batch!(v, session, stride, payload)
         copyto!(payload, count*n+1, r.data[i], 1, n)
         count += 1
         i = _next_row(r,i)
+        # The producer can reuse this slot once the staged copy is complete.
         r.tail[] = i
     end
     return first_step, first_time, count

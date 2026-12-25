@@ -36,6 +36,11 @@ Close the owned SocketCAN driver using its idempotent close operation.
 """
 close_can(device::CI.SocketCanDriver) = CI.close(device)
 
+"""
+Source reader, reusable sample, compiled frame plans and optional command
+limits. Treat the route as single-owner state. Transmitting consumes a new bus
+snapshot and sends one frame per plan through the separately supplied device.
+"""
 struct TransmitRoute{R}
     reader::R
     sample::SignalBuffer
@@ -77,10 +82,19 @@ function zero!(route::TransmitRoute, device)
     send_sample!(route, device)
 end
 
-"""Transmit new valid samples only. A missing or stale command sends zero."""
+"""
+    transmit!(route::TransmitRoute, device; now=nothing)
+
+Send a complete frame set for a new valid snapshot. Values on command routes
+are clamped before encoding. Return UNCHANGED without writing when the reader
+has already seen the valid sample. For other read statuses, command routes
+attempt to send zero before returning the original status. Driver errors
+propagate, so a send can fail after earlier frames have already gone out.
+"""
 function transmit!(route::TransmitRoute, device; now=nothing)
     result = read_snapshot!(route.sample, route.reader; now)
     if result.status == SNAPSHOT_OK
+        # Clamp engineering values before quantization into payload bits.
         if route.command
             for i in eachindex(route.sample.values)
                 route.sample[i] = clamp(route.sample[i], route.low, route.high)
@@ -94,6 +108,11 @@ function transmit!(route::TransmitRoute, device; now=nothing)
     result.status
 end
 
+"""
+Destination writer and scratch state for a partial ordered frame set. The
+first frame establishes the acquisition timestamp. The route publishes with
+a local sequence only after every frame in the set has arrived.
+"""
 mutable struct ReceiveRoute{W}
     writer::W
     sample::SignalBuffer
@@ -119,7 +138,15 @@ function ReceiveRoute(bus, group, owner, catalog; limits=nothing, window_ns=5_00
     ReceiveRoute(writer, sample, plans, low, high, UInt64(window_ns), 1, UInt64(0), UInt64(0), UInt64(0))
 end
 
-"""Assemble one ordered frame set; a missing frame never refreshes a sample."""
+"""
+    receive!(route::ReceiveRoute, frame; stamp=monotonic_ns())
+
+Decode one frame into scratch storage and publish only after the ordered
+catalog is complete. For a partial set or an unexpected ID, return NO_DATA.
+For an expired window or a timestamp that goes backwards, reset assembly and
+return STALE. On publication, use the first frame's local acquisition time
+and the receiver's own sequence. Supply timestamps from one monotonic clock.
+"""
 function receive!(route::ReceiveRoute, frame; stamp=monotonic_ns())
     # A first frame always starts a fresh set. Do not combine fragments across
     # a timeout, duplicate first frame, or unexpected ordering.
@@ -147,6 +174,7 @@ function receive!(route::ReceiveRoute, frame; stamp=monotonic_ns())
         value = CU.extract_signal(bits, signal) * signal.scaling + signal.offset
         route.sample[slot] = clamp(value, route.low, route.high)
     end
+    # Scratch changes become visible only after the final expected frame.
     route.next_frame += 1
     route.next_frame <= length(route.plans) && return NO_DATA
     route.next_frame = 1

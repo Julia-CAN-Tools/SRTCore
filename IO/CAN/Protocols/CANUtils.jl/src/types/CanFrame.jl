@@ -33,6 +33,8 @@ frame.data[1] # 0xFF
 struct CanFrame
     canid::UInt32
     data::NTuple{8,UInt8}
+    # Freeze the payload as a tuple so later edits to a source vector do not
+    # change a frame already handed to a decoder.
     """
     Construct an eight-byte CAN frame, converting the identifier to UInt32 and payload
     entries to UInt8. Vector payloads must contain exactly eight bytes.

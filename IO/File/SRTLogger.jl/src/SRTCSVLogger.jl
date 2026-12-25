@@ -1,3 +1,9 @@
+"""
+Own the CSV stream, ordered column names and two reusable numeric matrices.
+The active buffer belongs to the row producer. A pending flush buffer belongs
+to the drain worker until that worker clears flush_pending. The history
+service writes rows directly, so its normal path does not use this handoff.
+"""
 mutable struct Logger
     filepath::String
     filehandle::IOStream
@@ -81,6 +87,7 @@ function _swap_logger_buffers!(logger::Logger)::Bool
     try
         logger.flush_pending[] && return false
         logger.active_count == 0 && return true
+        # Move buffer references instead of copying rows under the lock.
         logger.active_buffer, logger.flush_buffer = logger.flush_buffer, logger.active_buffer
         logger.flush_count = logger.active_count
         logger.active_count = 0

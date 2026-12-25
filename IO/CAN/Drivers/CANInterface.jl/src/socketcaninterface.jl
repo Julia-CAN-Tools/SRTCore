@@ -26,6 +26,11 @@ const EBADF  = 9
 
 # ─── Structs ─────────────────────────────────────────────────────────────────
 
+"""
+Linux address record for binding a CAN socket. The interface index selects an
+existing device. Keep the explicit padding and unused address bytes in the
+record so the kernel sees the expected byte layout.
+"""
 struct SockAddrCAN
     can_family::UInt16
     pad::UInt16
@@ -38,6 +43,14 @@ Return the Linux ABI size in bytes of this SocketCAN structure, including requir
 """
 Base.sizeof(::Type{SockAddrCAN}) = 16
 
+"""
+CanFrameRaw
+
+Classic SocketCAN receive/transmit record. The low identifier bits and kernel
+flags share can_id. Inspect can_dlc for the number of meaningful bytes in the
+fixed eight-byte data tuple. This is a kernel layout, distinct from a decoded
+protocol frame.
+"""
 struct CanFrameRaw
     can_id::UInt32
     can_dlc::UInt8
@@ -52,12 +65,23 @@ Return the Linux ABI size in bytes of this SocketCAN structure, including requir
 """
 Base.sizeof(::Type{CanFrameRaw}) = 16
 
+"""
+Input/output record for poll. Pass the descriptor and requested events in fd
+and events. The kernel writes observed events into revents.
+"""
 struct PollFD
     fd::Cint
     events::Cshort
     revents::Cshort
 end
 
+"""
+CanFilter(can_id, can_mask)
+
+Kernel receive filter. For ordinary data frames, selected mask bits must agree
+with can_id. Include the extended-format bit in the mask when frame format is
+part of the match. Bits outside the mask are ignored.
+"""
 struct CanFilter
     can_id::UInt32
     can_mask::UInt32
@@ -65,6 +89,10 @@ end
 
 # ─── Exception ───────────────────────────────────────────────────────────────
 
+"""
+An operating-system or driver-state failure with a message describing the
+operation. Invalid transmit arguments are reported separately as argument errors.
+"""
 struct SocketCANError <: Exception
     msg::String
 end
@@ -88,6 +116,14 @@ function _close_fd(sc)
     return nothing
 end
 
+"""
+SocketCanDriver(channelname::String)
+
+Own a socket bound to an existing Linux CAN interface. Constructing a driver
+does not configure the interface. Close it in a finally block. Read and write
+each reuse mutable scratch storage, so serialize calls within each direction.
+Use a bounded read timeout for service loops that need to check for shutdown.
+"""
 mutable struct SocketCanDriver <: AbstractCanDriver
     channelname::String
     handler::Cint
@@ -111,6 +147,7 @@ mutable struct SocketCanDriver <: AbstractCanDriver
             ccall(:close, Cint, (Cint,), handler)
             throw(SocketCANError("if_nametoindex('$channelname') failed: $(Libc.strerror(Libc.errno()))"))
         end
+        # The Julia Ref gives bind a pointer to the kernel-shaped address.
         addrRef = Ref{SockAddrCAN}(SockAddrCAN(UInt16(AF_CAN), UInt16(0), Cint(index), ntuple(_->UInt8(0), 8)))
         bindres = ccall(:bind, Cint, (Cint, Ptr{SockAddrCAN}, UInt32), handler, addrRef, UInt32(sizeof(SockAddrCAN)))
 
@@ -129,7 +166,8 @@ mutable struct SocketCanDriver <: AbstractCanDriver
 end
 
 """
-Shut down and close the SocketCAN driver idempotently, interrupting blocked readers.
+Mark the driver closed and release its descriptor once. Use bounded read waits
+when shutdown latency matters.
 """
 function close(sc::SocketCanDriver)
     _close_fd(sc)
@@ -137,7 +175,8 @@ function close(sc::SocketCanDriver)
 end
 
 """
-Return whether this queue or CAN driver is open without changing its state.
+Return whether the driver still owns an open descriptor. This reports descriptor
+ownership and does not probe interface or bus health.
 """
 function Base.isopen(sc::SocketCanDriver)::Bool
     return !(@atomic sc.closed)
@@ -176,6 +215,7 @@ function read(sc::SocketCanDriver; timeout_ms::Int=-1)
         (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 && return nothing
     end
 
+    # The syscall returns a byte count. Expose the record only when all bytes arrived.
     raw = sc._read_buf
     nbytes = ccall(:read, Cssize_t, (Cint, Ptr{CanFrameRaw}, Csize_t),
                     Cint(sc.handler), raw, Csize_t(sizeof(CanFrameRaw)))
@@ -258,6 +298,7 @@ function write(sc::SocketCanDriver, canid::UInt32, data::AbstractVector{UInt8}; 
     @atomic(sc.closed) && throw(SocketCANError("write() on closed SocketCanDriver '$(sc.channelname)'"))
     _validate_canid(canid, extended)
     id = extended ? (canid | CAN_EFF_FLAG) : canid
+    # Keep actual DLC separate from padding used by the fixed-size ABI.
     bytes = _make_data_tuple(data, dlc)
     raw = sc._write_buf
     raw[] = CanFrameRaw(id, UInt8(dlc), 0x00, 0x00, 0x00, bytes)

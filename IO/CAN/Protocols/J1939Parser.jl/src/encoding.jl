@@ -61,6 +61,7 @@ frame = encode(msg, sigdict)
         (sig.scaling == 0.0 || !isfinite(sig.scaling)) && throw(ArgumentError("Signal '$(sig.name)': scaling must be finite and non-zero, got $(sig.scaling)"))
         !isfinite(sig.offset) && throw(ArgumentError("Signal '$(sig.name)': offset must be finite, got $(sig.offset)"))
 
+        # Quantize once, then check whether that integer fits the unsigned field.
         raw = (Float64(sigdict[sig.name]) - sig.offset) / sig.scaling
         raw_rounded = round(Int64, raw)
         raw_rounded < 0 && _throw_negative_raw(sig.name, sigdict[sig.name], raw_rounded, sig.offset, sig.scaling)
@@ -70,6 +71,7 @@ frame = encode(msg, sigdict)
         data_g = add_signal(data_g, sigbits, sig)
     end
 
+    # Materialize bytes after all fields have been written into the word.
     payload = uint_to_payload(data_g)
 
     return CanFrame(encode_can_id(message.canid), payload)

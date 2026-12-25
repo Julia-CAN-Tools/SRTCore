@@ -41,6 +41,7 @@ end
 Write and flush a V2 session header with direction, schema ID, session ID and metadata bytes.
 """
 function _write_v2_header(io, direction, session, n, metadata)
+    # Use explicit widths and little-endian order so host layout stays off the wire.
     write(io, htol(_V2_MAGIC), 0x02, UInt8(direction), htol(_schema_id(metadata)),
           htol(UInt64(session)), htol(UInt32(n)), htol(UInt32(length(metadata))), metadata)
     flush(io)
@@ -91,6 +92,7 @@ function _read_v2_header(io, parameters)
     session != 0 || error("invalid session")
     n, size = Int(_le(io,UInt32)), Int(_le(io,UInt32))
     1 <= n <= _MAX_SIGNAL_COUNT && 1 <= size <= _MAX_META || error("oversized header")
+    # Validate the declared size before allocating the metadata buffer.
     raw = read!(io,Vector{UInt8}(undef,size))
     _schema_id(raw) == schema || error("schema mismatch")
     return schema,session,n,raw

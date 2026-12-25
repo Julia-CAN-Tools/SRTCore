@@ -40,6 +40,7 @@ extract_bits(data_g, 0, 16)  # 0xABFF
         "Signal value $sigbits exceeds maximum for $length bits (max=$max_val)"))
     maskbits = max_val
     mask = maskbits << startbit_g
+    # Clear exactly the field width, then OR the new value into that gap.
     data_g &= ~mask
     data_g |= sigbits << startbit_g
     return data_g
@@ -72,6 +73,7 @@ payload = uint_to_payload(data_g)               # ready for CanFrame
 ```
 """
 @inline function add_signal(data_g::UInt64, sigbits::UInt64, sig::Signal)
+    # Catalog coordinates are one-based in both dimensions.
     sig.length == 0 && return data_g
     startbit_g = UInt64(sig.start_byte - 1) * UInt64(8) + UInt64(sig.start_bit - 1)
     return add_bits(data_g, sigbits, startbit_g, sig.length)
